@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Copy,
   Crosshair,
   Loader2,
   LocateFixed,
@@ -10,6 +11,8 @@ import {
   RefreshCw,
   RotateCcw,
   Route as RouteIcon,
+  Star,
+  X,
 } from 'lucide-react';
 import { api, gcj02ToWgs84, haversineM, isTauriRuntime, wgs84ToGcj02 } from '../api';
 import type {
@@ -72,7 +75,9 @@ function tileUrlPreview(layer: MapLayerId, z: number, x: number, y: number): str
 }
 
 function chooseScaleBar(metersPerPx: number): { meters: number; px: number; label: string } {
-  const candidates = [10, 20, 50, 100, 200, 500, 1000, 2000, 5000];
+  const candidates = [
+    10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000, 100000, 200000, 500000,
+  ];
   const targetPx = 86;
   let best = candidates[2];
   let bestDiff = Infinity;
@@ -111,11 +116,14 @@ interface MapWorkbenchProps {
   followRunner: boolean;
   tileStats: TileStats;
   roadSummary: RoadSourceSummary;
-  focusRequest: { target: LatLon; seq: number } | null;
+  focusRequest: { target: LatLon; zoom?: number; seq: number } | null;
   locatingGps?: boolean;
   pickSpotMode?: boolean;
   onLocateUserGps: () => void;
   onPickSpotPos?: (pt: LatLon) => void;
+  onCancelPickSpot?: () => void;
+  onCopyCoords?: (pt: LatLon) => void;
+  onDismissStartGuide?: () => void;
   onChangeLayer: (layer: MapLayerId) => void;
   onToggleShowRoads: (show: boolean) => void;
   onRefreshRoads: (bbox: { latMin: number; lonMin: number; latMax: number; lonMax: number }) => void;
@@ -155,6 +163,9 @@ export function MapWorkbench({
   pickSpotMode = false,
   onLocateUserGps,
   onPickSpotPos,
+  onCancelPickSpot,
+  onCopyCoords,
+  onDismissStartGuide,
   onChangeLayer,
   onToggleShowRoads,
   onRefreshRoads,
@@ -185,6 +196,7 @@ export function MapWorkbench({
   const [canvasSize, setCanvasSize] = useState<{ w: number; h: number }>({ w: 720, h: 520 });
   const [hoverHandle, setHoverHandle] = useState(false);
   const [tileTick, setTileTick] = useState(0);
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; pt: LatLon } | null>(null);
 
   const applyZoom = useCallback((next: number | ((prev: number) => number)) => {
     const resolved = typeof next === 'function' ? next(zoomRef.current) : next;
@@ -216,12 +228,35 @@ export function MapWorkbench({
     | { kind: 'waypoint'; index: number; origPos: LatLon; moved: boolean }
   >({ kind: 'none' });
 
-  // Focus when explicitly requested (search, GPS locate, landmark, start confirm)
+  // Focus when explicitly requested (region picker, search, GPS locate, landmark, start confirm)
   useEffect(() => {
     if (focusRequest) {
       applyCenter(focusRequest.target);
+      if (typeof focusRequest.zoom === 'number') {
+        applyZoom(Math.max(4, Math.min(19, focusRequest.zoom)));
+      } else if (zoomRef.current < 15) {
+        applyZoom(16);
+      }
     }
-  }, [focusRequest, applyCenter]);
+  }, [focusRequest, applyCenter, applyZoom]);
+
+  // Esc cancels active pick mode or right-click menu
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (contextMenu) {
+        setContextMenu(null);
+      }
+      if (pickStartMode) {
+        setPickStartMode(false);
+      }
+      if (pickSpotMode && onCancelPickSpot) {
+        onCancelPickSpot();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [contextMenu, pickStartMode, pickSpotMode, onCancelPickSpot]);
 
   // Reset user pan lock when user explicitly re-enables followRunner
   useEffect(() => {
@@ -294,9 +329,12 @@ export function MapWorkbench({
     };
   }, [canvasSize, center, zoom, toDisplay, fromDisplay]);
 
-  // Fetch road edges when viewport changes & showRoads is enabled
+  // Fetch road edges when viewport changes & showRoads is enabled (only at street zoom >= 14)
   useEffect(() => {
-    if (!showRoads) return;
+    if (!showRoads || zoom < 14) {
+      setRoadEdges([]);
+      return;
+    }
     let cancelled = false;
     const bbox = getViewportBbox();
     void api
@@ -308,7 +346,7 @@ export function MapWorkbench({
     return () => {
       cancelled = true;
     };
-  }, [showRoads, getViewportBbox, roadSummary.edgeCount]);
+  }, [showRoads, zoom, getViewportBbox, roadSummary.edgeCount]);
 
   // Projection helpers between WGS-84 and canvas CSS px (aligned with active tile CRS)
   const wgsToCanvas = useCallback(
@@ -483,8 +521,8 @@ export function MapWorkbench({
       ctx.stroke();
     }
 
-    // 3. Road Network Wireframe
-    if (showRoads && roadEdges.length > 0) {
+    // 3. Road Network Wireframe (only at street zoom >= 14)
+    if (showRoads && zoom >= 14 && roadEdges.length > 0) {
       ctx.save();
       ctx.strokeStyle = isDark ? 'rgba(130, 175, 255, 0.24)' : 'rgba(42, 92, 185, 0.28)';
       ctx.lineWidth = 1.4;
@@ -915,16 +953,25 @@ export function MapWorkbench({
     const cy = e.clientY - rect.top;
     const hit = hitTestPoint(cx, cy);
     if (hit?.kind === 'waypoint' && activeTab === 'plan') {
+      setContextMenu(null);
       onRemovePoint(hit.index);
+      return;
     }
+    const pt = canvasToWgs(cx, cy);
+    const menuW = 190;
+    const menuH = 160;
+    const x = Math.max(8, Math.min(rect.width - menuW - 8, cx));
+    const y = Math.max(8, Math.min(rect.height - menuH - 8, cy));
+    setContextMenu({ x, y, pt });
   };
 
   const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
     e.preventDefault();
+    setContextMenu(null);
     const curZoom = zoomRef.current;
     const curCenter = centerRef.current;
     const delta = e.deltaY < 0 ? 1 : -1;
-    const nextZoom = Math.max(13, Math.min(19, curZoom + delta));
+    const nextZoom = Math.max(4, Math.min(19, curZoom + delta));
     if (nextZoom === curZoom) return;
 
     const rect = e.currentTarget.getBoundingClientRect();
@@ -990,7 +1037,6 @@ export function MapWorkbench({
   };
 
   const cursorGcj = wgs84ToGcj02(cursorWgs.lat, cursorWgs.lon);
-  const startGcj = wgs84ToGcj02(startPos.lat, startPos.lon);
   const showStartGuide =
     !startConfirmed && route.waypoints.length === 0 && !hasResumableProgress;
   const metersPerPx =
@@ -1086,8 +1132,8 @@ export function MapWorkbench({
               type="button"
               className="icon-btn"
               style={{ width: 25, height: 25 }}
-              onClick={() => applyZoom((z) => Math.max(13, z - 1))}
-              title="缩小"
+              onClick={() => applyZoom((z) => Math.max(4, z - 1))}
+              title="缩小 (可缩至全国/省级)"
             >
               <Minus size={12} />
             </button>
@@ -1129,12 +1175,14 @@ export function MapWorkbench({
             路线
           </button>
 
-          <span style={{ marginLeft: 'auto', fontSize: '0.68rem', color: pickSpotMode ? 'var(--accent)' : 'var(--text-tertiary)' }}>
+          <span style={{ marginLeft: 'auto', fontSize: '0.68rem', color: pickSpotMode || pickStartMode ? 'var(--accent)' : 'var(--text-tertiary)' }}>
             {pickSpotMode
-              ? '点选模式：左键点击地图即可拾取自定义地点坐标'
-              : activeTab === 'plan'
-                ? '左键加点 · 拖拽平移 · 拖点微调 · 右键删点'
-                : '滚轮缩放 · 拖拽平移'}
+              ? '点选模式：左键拾取地点坐标 · Esc 取消'
+              : pickStartMode
+                ? '点选起点：左键点击地图任意位置 · Esc 取消'
+                : activeTab === 'plan'
+                  ? '左键加点 · 拖拽平移 · 右键菜单/删点 · 滚轮缩放'
+                  : '滚轮缩放 · 拖拽平移 · 右键菜单'}
           </span>
         </div>
       </div>
@@ -1150,7 +1198,10 @@ export function MapWorkbench({
                 ? 'is-hover-handle'
                 : ''
           }`}
-          onPointerDown={handlePointerDown}
+          onPointerDown={(e) => {
+            if (contextMenu) setContextMenu(null);
+            handlePointerDown(e);
+          }}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerCancel}
@@ -1158,62 +1209,125 @@ export function MapWorkbench({
           onWheel={handleWheel}
         />
 
-        {/* Sotto Fluent Frosted Start-Point Guide Card (empty canvas before start confirmation) */}
+        {/* Sleek Non-Blocking Top Floating Start Bar */}
         {showStartGuide && (
-          <div className="start-guide-card" role="dialog" aria-label="确定跑步起点">
-            <div className="start-guide-head">
-              <span className="start-guide-icon">
-                <MapPin size={14} />
-              </span>
-              <div>
-                <div className="start-guide-title">请先确定本次跑步起点</div>
-              </div>
-            </div>
-            <div className="start-guide-coords tabular-nums">
-              <span>
-                候选 WGS: {startPos.lat.toFixed(6)}, {startPos.lon.toFixed(6)}
-              </span>
-              <span>
-                候选 GCJ: {startGcj.lat.toFixed(6)}, {startGcj.lon.toFixed(6)}
-              </span>
-            </div>
-            <div className="start-guide-hint">
-              默认展示北京坐标，建议先通过 GPS 自动定位到您的位置，或在地图点选/搜索校园地名后瞬移到起点。
-            </div>
-            <div className="start-guide-actions">
+          <div className="start-guide-bar" role="status" aria-label="快速定位起点">
+            <span className="start-guide-bar-label">
+              <MapPin size={12} style={{ color: 'var(--accent)' }} />
+              未锁定起点
+            </span>
+            <button
+              type="button"
+              className="btn btn-primary btn-xs"
+              disabled={locatingGps}
+              onClick={() => {
+                setPickStartMode(false);
+                onLocateUserGps();
+              }}
+            >
+              {locatingGps ? <Loader2 size={11} className="spin" /> : <Navigation size={11} />}
+              {locatingGps ? '定位中...' : 'GPS 定位'}
+            </button>
+            <button
+              type="button"
+              className={`btn btn-xs ${pickStartMode ? 'btn-soft' : 'btn-secondary'}`}
+              onClick={() => setPickStartMode((v) => !v)}
+            >
+              <Crosshair size={11} />
+              {pickStartMode ? '请点击地图' : '点选起点'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-xs"
+              onClick={() => {
+                setPickStartMode(false);
+                applyCenter(startPos);
+                onConfirmStartHere();
+              }}
+              title={`使用当前候选点 (${startPos.lat.toFixed(5)}, ${startPos.lon.toFixed(5)})`}
+            >
+              <LocateFixed size={11} />
+              用此处起步
+            </button>
+            {onDismissStartGuide && (
               <button
                 type="button"
-                className="btn btn-primary btn-sm"
-                disabled={locatingGps}
+                className="icon-btn"
+                style={{ width: 20, height: 20 }}
+                title="收起提示条"
+                onClick={onDismissStartGuide}
+              >
+                <X size={11} />
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Modern Right-Click Context Menu */}
+        {contextMenu && (
+          <div
+            className="map-context-menu"
+            style={{ left: contextMenu.x, top: contextMenu.y }}
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            <div className="map-context-coord tabular-nums">
+              {contextMenu.pt.lat.toFixed(6)}, {contextMenu.pt.lon.toFixed(6)}
+            </div>
+            <button
+              type="button"
+              className="map-context-item"
+              onClick={() => {
+                const pt = contextMenu.pt;
+                setContextMenu(null);
+                setPickStartMode(false);
+                onPickStartPos(pt);
+              }}
+            >
+              <Crosshair size={13} />
+              设为起跑点并瞬移到此
+            </button>
+            <button
+              type="button"
+              className="map-context-item"
+              onClick={() => {
+                const pt = contextMenu.pt;
+                setContextMenu(null);
+                onAddPoint(pt);
+              }}
+            >
+              <Plus size={13} />
+              在此添加路线控制点
+            </button>
+            {onPickSpotPos && (
+              <button
+                type="button"
+                className="map-context-item"
                 onClick={() => {
-                  setPickStartMode(false);
-                  onLocateUserGps();
+                  const pt = contextMenu.pt;
+                  setContextMenu(null);
+                  onPickSpotPos(pt);
                 }}
               >
-                {locatingGps ? <Loader2 size={13} className="spin" /> : <Navigation size={13} />}
-                {locatingGps ? '正在定位...' : '自动定位 (GPS)'}
+                <Star size={13} />
+                保存为自定义地点
               </button>
-              <button
-                type="button"
-                className={`btn btn-sm ${pickStartMode ? 'btn-soft' : 'btn-secondary'}`}
-                onClick={() => setPickStartMode((v) => !v)}
-              >
-                <Crosshair size={13} />
-                {pickStartMode ? '已进入点选态 · 请点击地图' : '地图点选起点'}
-              </button>
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={() => {
-                  setPickStartMode(false);
-                  applyCenter(startPos);
-                  onConfirmStartHere();
-                }}
-              >
-                <LocateFixed size={13} />
-                确定起点并瞬移到此
-              </button>
-            </div>
+            )}
+            <button
+              type="button"
+              className="map-context-item"
+              onClick={() => {
+                const pt = contextMenu.pt;
+                setContextMenu(null);
+                if (onCopyCoords) {
+                  onCopyCoords(pt);
+                } else {
+                  void navigator.clipboard?.writeText(`${pt.lat.toFixed(6)}, ${pt.lon.toFixed(6)}`);
+                }
+              }}
+            >
+              <Copy size={13} />
+              复制坐标 (WGS-84)
+            </button>
           </div>
         )}
 

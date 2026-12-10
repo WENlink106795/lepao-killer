@@ -44,7 +44,11 @@ export default function App() {
   } | null>(null);
   const toastTimerRef = useRef<number | undefined>(undefined);
   const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [focusRequest, setFocusRequest] = useState<{ target: LatLon; seq: number } | null>(null);
+  const [focusRequest, setFocusRequest] = useState<{
+    target: LatLon;
+    zoom?: number;
+    seq: number;
+  } | null>(null);
   const focusSeqRef = useRef(0);
   const wasdSetRef = useRef<Set<string>>(new Set());
 
@@ -69,9 +73,9 @@ export default function App() {
     };
   }, []);
 
-  const requestFocus = useCallback((target: LatLon) => {
+  const requestFocus = useCallback((target: LatLon, zoom?: number) => {
     focusSeqRef.current += 1;
-    setFocusRequest({ target, seq: focusSeqRef.current });
+    setFocusRequest({ target, zoom, seq: focusSeqRef.current });
   }, []);
 
   // Initial load
@@ -332,7 +336,7 @@ export default function App() {
           pickSpotMode={pickSpotMode}
           pickedSpotPos={pickedSpotPos}
           onChangeTab={setActiveTab}
-          onFocusPoint={(pt) => requestFocus(pt)}
+          onFocusPoint={(pt, _label, zoom) => requestFocus(pt, zoom)}
           onSetStartHere={(pt, moveCurrent) => {
             void api
               .set_start_position({ lat: pt.lat, lon: pt.lon, moveCurrent })
@@ -441,6 +445,13 @@ export default function App() {
             setPickSpotMode(false);
             showToast('info', `已拾取坐标 ${pt.lat.toFixed(5)}, ${pt.lon.toFixed(5)}，请在左侧确认保存`);
           }}
+          onCancelPickSpot={() => setPickSpotMode(false)}
+          onCopyCoords={(pt) => {
+            const text = `${pt.lat.toFixed(6)}, ${pt.lon.toFixed(6)}`;
+            void navigator.clipboard?.writeText(text).catch(() => undefined);
+            showToast('success', `已复制坐标 ${text}`);
+          }}
+          onDismissStartGuide={() => setStartConfirmed(true)}
           onChangeLayer={(mapLayer: MapLayerId) => updateUiPrefs({ ...app.uiPrefs, mapLayer })}
           onToggleShowRoads={(showRoads) => updateUiPrefs({ ...app.uiPrefs, showRoads })}
           onRefreshRoads={(bbox) => {

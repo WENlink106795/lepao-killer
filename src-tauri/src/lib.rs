@@ -37,8 +37,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use storage::{
-    search_place as storage_search_place, FavoritePlace, PresetStore, RoutePresetInfo,
-    RunProgressStore, UiPrefs,
+    search_place_with_context as storage_search_place_with_context, FavoritePlace, PresetStore,
+    RoutePresetInfo, RunProgressStore, UiPrefs,
 };
 use tauri::{Manager, State, WindowEvent};
 use tiles::{normalize_layer, shared_tile_cache};
@@ -1288,6 +1288,9 @@ async fn search_place(
     state: State<'_, AppState>,
     query: String,
     amap_key: Option<String>,
+    region_hint: Option<String>,
+    bias_lat: Option<f64>,
+    bias_lon: Option<f64>,
 ) -> Result<Vec<PlaceSearchResultDto>, String> {
     let (landmarks, favorites, default_key, short_name) = {
         let core = state.lock().map_err(|_| "内部状态锁异常".to_string())?;
@@ -1309,15 +1312,32 @@ async fn search_place(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or(default_key);
+    let bias_center = match (bias_lat, bias_lon) {
+        (Some(lat), Some(lon)) if LatLon::new(lat, lon).is_valid() => Some((lat, lon)),
+        _ => None,
+    };
 
     tokio::task::spawn_blocking(move || {
-        let results = storage_search_place(&query, &effective_key, &landmarks, &favorites, true);
+        let results = storage_search_place_with_context(
+            &query,
+            &effective_key,
+            &landmarks,
+            &favorites,
+            region_hint.as_deref(),
+            bias_center,
+            true,
+        );
         results
             .into_iter()
             .map(|r| {
                 let district = match r.source.as_str() {
-                    "coords" => "直接跳转".to_string(),
-                    "landmark" | "favorite" => short_name.clone(),
+                    "coords" => "坐标".to_string(),
+                    "region" => "行政区".to_string(),
+                    "landmark" => short_name.clone(),
+                    "favorite" => "自定义".to_string(),
+                    "amap" => "高德".to_string(),
+                    "arcgis" => "在线检索".to_string(),
+                    "nominatim" => "OSM".to_string(),
                     other => other.to_string(),
                 };
                 PlaceSearchResultDto {

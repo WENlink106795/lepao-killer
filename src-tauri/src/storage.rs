@@ -15,9 +15,250 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
-static HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+static CHINA_REGIONS_INDEX: OnceLock<Vec<OfflineRegionItem>> = OnceLock::new();
 
-const SEARCH_TIMEOUT_S: u64 = 4;
+const SEARCH_TIMEOUT_S: u64 = 6;
+
+#[derive(Debug, Clone)]
+struct OfflineRegionItem {
+    name: String,
+    parent_label: String,
+    search_blob: String,
+    level: &'static str,
+    lat: f64,
+    lon: f64,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawRegionNode {
+    n: String,
+    a: f64,
+    o: f64,
+    #[serde(default)]
+    c: Vec<RawRegionNode>,
+}
+
+fn china_regions_index() -> &'static [OfflineRegionItem] {
+    CHINA_REGIONS_INDEX
+        .get_or_init(|| {
+            let raw_str = include_str!("../data/china_regions.json");
+            let Ok(provinces) = serde_json::from_str::<Vec<RawRegionNode>>(raw_str) else {
+                return Vec::new();
+            };
+            let mut out = Vec::with_capacity(3800);
+            for p in provinces {
+                let p_name = p.n.trim().to_string();
+                if p_name.is_empty() {
+                    continue;
+                }
+                out.push(OfflineRegionItem {
+                    name: p_name.clone(),
+                    parent_label: "省级行政区".to_string(),
+                    search_blob: p_name.to_lowercase(),
+                    level: "province",
+                    lat: p.a,
+                    lon: p.o,
+                });
+                for c in p.c {
+                    let c_name = c.n.trim().to_string();
+                    if !c_name.is_empty() && c_name != p_name {
+                        out.push(OfflineRegionItem {
+                            name: c_name.clone(),
+                            parent_label: p_name.clone(),
+                            search_blob: format!("{p_name} {c_name}").to_lowercase(),
+                            level: "city",
+                            lat: c.a,
+                            lon: c.o,
+                        });
+                    }
+                    for d in c.c {
+                        let d_name = d.n.trim().to_string();
+                        if d_name.is_empty() {
+                            continue;
+                        }
+                        let parent = if c_name == p_name || c_name.is_empty() {
+                            p_name.clone()
+                        } else {
+                            format!("{p_name} {c_name}")
+                        };
+                        out.push(OfflineRegionItem {
+                            name: d_name.clone(),
+                            parent_label: parent.clone(),
+                            search_blob: format!("{parent} {d_name}").to_lowercase(),
+                            level: "district",
+                            lat: d.a,
+                            lon: d.o,
+                        });
+                    }
+                }
+            }
+            out
+        })
+        .as_slice()
+}
+
+fn parse_windows_proxy_server(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let chosen = if trimmed.contains('=') {
+        let mut https_val = None;
+        let mut http_val = None;
+        let mut fallback = None;
+        for part in trimmed.split(';') {
+            let Some((k, v)) = part.split_once('=') else {
+                continue;
+            };
+            let v = v.trim();
+            if v.is_empty() {
+                continue;
+            }
+            match k.trim().to_ascii_lowercase().as_str() {
+                "https" => https_val = Some(v),
+                "http" => http_val = Some(v),
+                _ => {
+                    if fallback.is_none() {
+                        fallback = Some(v);
+                    }
+                }
+            }
+        }
+        https_val.or(http_val).or(fallback)?
+    } else {
+        trimmed
+    };
+    if chosen.starts_with("http://")
+        || chosen.starts_with("https://")
+        || chosen.starts_with("socks")
+    {
+        Some(chosen.to_string())
+    } else {
+        Some(format!("http://{chosen}"))
+    }
+}
+
+#[cfg(windows)]
+fn detect_system_proxy_url() -> Option<String> {
+    // 1. Respect explicit process environment variables first.
+    for key in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"] {
+        if let Ok(val) = std::env::var(key) {
+            if let Some(parsed) = parse_windows_proxy_server(&val) {
+                return Some(parsed);
+            }
+        }
+    }
+    // 2. Read Windows Internet Settings (works when double-clicked from Explorer without env vars).
+    const HKEY_CURRENT_USER: isize = -2147483647; // 0x80000001u32 as isize
+    const RRF_RT_REG_DWORD: u32 = 0x0000_0010;
+    const RRF_RT_REG_SZ: u32 = 0x0000_0002;
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegGetValueW(
+            hkey: isize,
+            lp_sub_key: *const u16,
+            lp_value: *const u16,
+            dw_flags: u32,
+            pdw_type: *mut u32,
+            pv_data: *mut u8,
+            pcb_data: *mut u32,
+        ) -> i32;
+    }
+
+    let to_wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+    let subkey = to_wide(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings");
+    let enable_name = to_wide("ProxyEnable");
+    let mut enabled: u32 = 0;
+    let mut enabled_len: u32 = std::mem::size_of::<u32>() as u32;
+    let st = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            enable_name.as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            (&mut enabled as *mut u32).cast::<u8>(),
+            &mut enabled_len,
+        )
+    };
+    if st != 0 || enabled == 0 {
+        return None;
+    }
+
+    let server_name = to_wide("ProxyServer");
+    let mut buf = vec![0u16; 512];
+    let mut byte_len: u32 = (buf.len() * 2) as u32;
+    let st2 = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            server_name.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            buf.as_mut_ptr().cast::<u8>(),
+            &mut byte_len,
+        )
+    };
+    if st2 != 0 || byte_len < 2 {
+        return None;
+    }
+    let u16_len = (byte_len as usize / 2).min(buf.len());
+    let s = String::from_utf16_lossy(&buf[..u16_len])
+        .trim_end_matches('\0')
+        .to_string();
+    parse_windows_proxy_server(&s)
+}
+
+#[cfg(not(windows))]
+fn detect_system_proxy_url() -> Option<String> {
+    for key in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"] {
+        if let Ok(val) = std::env::var(key) {
+            if let Some(parsed) = parse_windows_proxy_server(&val) {
+                return Some(parsed);
+            }
+        }
+    }
+    None
+}
+
+fn build_search_clients(prefer_direct: bool) -> Vec<reqwest::Client> {
+    let ua = "LepaoKiller/1.2 (campus-route-planner)";
+    let direct = reqwest::Client::builder()
+        .no_proxy()
+        .connect_timeout(Duration::from_secs(SEARCH_TIMEOUT_S))
+        .timeout(Duration::from_secs(SEARCH_TIMEOUT_S))
+        .user_agent(ua)
+        .build()
+        .ok();
+    let proxied = detect_system_proxy_url().and_then(|url| {
+        let proxy = reqwest::Proxy::all(&url).ok()?;
+        reqwest::Client::builder()
+            .proxy(proxy)
+            .connect_timeout(Duration::from_secs(SEARCH_TIMEOUT_S))
+            .timeout(Duration::from_secs(SEARCH_TIMEOUT_S))
+            .user_agent(ua)
+            .build()
+            .ok()
+    });
+
+    let mut clients = Vec::with_capacity(2);
+    if prefer_direct {
+        if let Some(c) = direct {
+            clients.push(c);
+        }
+        if let Some(c) = proxied {
+            clients.push(c);
+        }
+    } else {
+        if let Some(c) = proxied {
+            clients.push(c);
+        }
+        if let Some(c) = direct {
+            clients.push(c);
+        }
+    }
+    clients
+}
 
 fn default_true() -> bool {
     true
@@ -742,25 +983,6 @@ fn parse_direct_lat_lon(query: &str) -> Option<(f64, f64)> {
     }
 }
 
-fn http_client() -> &'static reqwest::Client {
-    HTTP_CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(SEARCH_TIMEOUT_S))
-            .timeout(Duration::from_secs(SEARCH_TIMEOUT_S))
-            .user_agent("LepaoConsole/3.0 (campus-running-tool)")
-            .build()
-            .unwrap_or_else(|_| {
-                reqwest::Client::builder()
-                    .no_proxy()
-                    .connect_timeout(Duration::from_secs(SEARCH_TIMEOUT_S))
-                    .timeout(Duration::from_secs(SEARCH_TIMEOUT_S))
-                    .user_agent("LepaoConsole/3.0 (campus-running-tool)")
-                    .build()
-                    .expect("reqwest client build")
-            })
-    })
-}
-
 fn run_http_future<F, T>(fut: F) -> Result<T, String>
 where
     F: std::future::Future<Output = Result<T, String>> + Send + 'static,
@@ -777,26 +999,47 @@ where
     .map_err(|_| "http worker thread panicked".to_string())?
 }
 
-fn query_amap_places(query: &str, amap_key: &str, limit: usize) -> Vec<PlaceResult> {
+fn query_amap_places(
+    query: &str,
+    amap_key: &str,
+    region_hint: Option<&str>,
+    limit: usize,
+) -> Vec<PlaceResult> {
     let q = query.to_string();
     let key = amap_key.to_string();
-    let client = http_client().clone();
+    let city = region_hint
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+    let clients = build_search_clients(true);
     let res = run_http_future(async move {
-        let resp = client
-            .get("https://restapi.amap.com/v3/place/text")
-            .query(&[
-                ("key", key.as_str()),
-                ("keywords", q.as_str()),
-                ("offset", &limit.to_string()),
-                ("page", "1"),
-                ("extensions", "base"),
-            ])
-            .timeout(Duration::from_secs(SEARCH_TIMEOUT_S))
-            .send()
-            .await
-            .map_err(|e| e.to_string())?;
-        let val: Value = resp.json().await.map_err(|e| e.to_string())?;
-        Ok(val)
+        let mut last_err = "no http client".to_string();
+        for client in clients {
+            let mut params: Vec<(&str, String)> = vec![
+                ("key", key.clone()),
+                ("keywords", q.clone()),
+                ("offset", limit.to_string()),
+                ("page", "1".to_string()),
+                ("extensions", "base".to_string()),
+            ];
+            if let Some(ref c) = city {
+                params.push(("city", c.clone()));
+            }
+            match client
+                .get("https://restapi.amap.com/v3/place/text")
+                .query(&params)
+                .timeout(Duration::from_secs(SEARCH_TIMEOUT_S))
+                .send()
+                .await
+            {
+                Ok(resp) => match resp.json::<Value>().await {
+                    Ok(val) => return Ok(val),
+                    Err(e) => last_err = e.to_string(),
+                },
+                Err(e) => last_err = e.to_string(),
+            }
+        }
+        Err(last_err)
     });
 
     let Ok(data) = res else {
@@ -853,24 +1096,149 @@ fn query_amap_places(query: &str, amap_key: &str, limit: usize) -> Vec<PlaceResu
     out
 }
 
-fn query_nominatim_places(query: &str, limit: usize) -> Vec<PlaceResult> {
-    let q = query.to_string();
-    let client = http_client().clone();
+fn query_arcgis_places(
+    query: &str,
+    region_hint: Option<&str>,
+    bias_center: Option<(f64, f64)>,
+    limit: usize,
+) -> Vec<PlaceResult> {
+    let q = query.trim();
+    let single_line = match region_hint.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(hint) if !q.contains(hint) && q.chars().count() <= 14 => format!("{hint} {q}"),
+        _ => q.to_string(),
+    };
+    let loc_param = bias_center
+        .filter(|(lat, lon)| LatLon::new(*lat, *lon).is_valid())
+        .map(|(lat, lon)| format!("{lon:.5},{lat:.5}"));
+    let clients = build_search_clients(false);
     let res = run_http_future(async move {
-        let resp = client
-            .get("https://nominatim.openstreetmap.org/search")
-            .query(&[
-                ("q", q.as_str()),
-                ("format", "json"),
-                ("limit", &limit.to_string()),
-                ("accept-language", "zh-CN"),
-            ])
-            .timeout(Duration::from_secs(SEARCH_TIMEOUT_S))
-            .send()
-            .await
-            .map_err(|e| e.to_string())?;
-        let val: Value = resp.json().await.map_err(|e| e.to_string())?;
-        Ok(val)
+        let mut last_err = "no http client".to_string();
+        for client in clients {
+            let mut params: Vec<(&str, String)> = vec![
+                ("SingleLine", single_line.clone()),
+                ("countryCode", "CHN".to_string()),
+                ("outFields", "Match_addr,PlaceName,City,Region,Subregion".to_string()),
+                ("maxLocations", limit.to_string()),
+                ("langCode", "zh-CN".to_string()),
+                ("f", "json".to_string()),
+            ];
+            if let Some(ref loc) = loc_param {
+                params.push(("location", loc.clone()));
+            }
+            match client
+                .get("https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates")
+                .query(&params)
+                .timeout(Duration::from_secs(SEARCH_TIMEOUT_S))
+                .send()
+                .await
+            {
+                Ok(resp) => match resp.json::<Value>().await {
+                    Ok(val) => return Ok(val),
+                    Err(e) => last_err = e.to_string(),
+                },
+                Err(e) => last_err = e.to_string(),
+            }
+        }
+        Err(last_err)
+    });
+
+    let Ok(data) = res else {
+        return Vec::new();
+    };
+    let Some(cands) = data.get("candidates").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for cand in cands {
+        let Some(loc) = cand.get("location") else {
+            continue;
+        };
+        let (Some(lon), Some(lat)) = (
+            loc.get("x").and_then(|v| v.as_f64()),
+            loc.get("y").and_then(|v| v.as_f64()),
+        ) else {
+            continue;
+        };
+        if !LatLon::new(lat, lon).is_valid() {
+            continue;
+        }
+        let attrs = cand.get("attributes");
+        let place_name = attrs
+            .and_then(|a| a.get("PlaceName"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let match_addr = cand
+            .get("address")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let name = place_name.or(match_addr).unwrap_or(q).to_string();
+        let region_parts: Vec<&str> = ["Region", "City", "Subregion"]
+            .iter()
+            .filter_map(|k| {
+                attrs
+                    .and_then(|a| a.get(*k))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+            .collect();
+        let addr = if !region_parts.is_empty() {
+            let joined = region_parts.join(" ");
+            if let Some(ma) = match_addr {
+                if ma != name && !joined.contains(ma) {
+                    format!("{joined} · {ma}")
+                } else {
+                    joined
+                }
+            } else {
+                joined
+            }
+        } else {
+            match_addr.unwrap_or("在线地图检索").to_string()
+        };
+        out.push(make_place_result(name, addr, lat, lon, None, "arcgis"));
+    }
+    out
+}
+
+fn query_nominatim_places(
+    query: &str,
+    region_hint: Option<&str>,
+    limit: usize,
+) -> Vec<PlaceResult> {
+    let q = match region_hint.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(hint) if !query.contains(hint) && query.chars().count() <= 14 => {
+            format!("{hint} {query}")
+        }
+        _ => query.to_string(),
+    };
+    let clients = build_search_clients(false);
+    let res = run_http_future(async move {
+        let mut last_err = "no http client".to_string();
+        for client in clients {
+            match client
+                .get("https://nominatim.openstreetmap.org/search")
+                .query(&[
+                    ("q", q.as_str()),
+                    ("format", "json"),
+                    ("limit", &limit.to_string()),
+                    ("accept-language", "zh-CN"),
+                    ("countrycodes", "cn"),
+                ])
+                .timeout(Duration::from_secs(SEARCH_TIMEOUT_S))
+                .send()
+                .await
+            {
+                Ok(resp) => match resp.json::<Value>().await {
+                    Ok(val) => return Ok(val),
+                    Err(e) => last_err = e.to_string(),
+                },
+                Err(e) => last_err = e.to_string(),
+            }
+        }
+        Err(last_err)
     });
 
     let Ok(Value::Array(items)) = res else {
@@ -913,6 +1281,56 @@ fn query_nominatim_places(query: &str, limit: usize) -> Vec<PlaceResult> {
     out
 }
 
+fn match_offline_china_regions(query: &str, max_items: usize) -> Vec<PlaceResult> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let tokens: Vec<&str> = q
+        .split(|c: char| c.is_whitespace() || matches!(c, '-' | '/' | '·' | ',' | '，'))
+        .filter(|t| !t.is_empty())
+        .collect();
+    if tokens.is_empty() {
+        return Vec::new();
+    }
+
+    let mut scored: Vec<(u8, &OfflineRegionItem)> = Vec::new();
+    for item in china_regions_index() {
+        let name_low = item.name.to_lowercase();
+        let score = if name_low == q {
+            0
+        } else if name_low.starts_with(&q) {
+            1
+        } else if name_low.contains(&q) {
+            2
+        } else if tokens.len() > 1 && tokens.iter().all(|t| item.search_blob.contains(t)) {
+            3
+        } else {
+            continue;
+        };
+        let level_bias: u8 = match item.level {
+            "district" => 0,
+            "city" => 1,
+            _ => 2,
+        };
+        scored.push((score * 4 + level_bias, item));
+    }
+    scored.sort_by_key(|(s, it)| (*s, it.name.len()));
+
+    let mut out = Vec::new();
+    for (_, it) in scored.into_iter().take(max_items) {
+        out.push(make_place_result(
+            it.name.clone(),
+            it.parent_label.clone(),
+            it.lat,
+            it.lon,
+            None,
+            "region",
+        ));
+    }
+    out
+}
+
 fn push_unique_place(
     results: &mut Vec<PlaceResult>,
     seen: &mut HashSet<(i64, i64, String)>,
@@ -932,15 +1350,36 @@ fn push_unique_place(
     }
 }
 
-/// Three-tier place search:
-/// 1) Direct `lat, lon` parsing + instant offline match on campus landmarks & favorites;
-/// 2) Amap Place Text API when `amap_key` is non-empty (falling through to Nominatim on empty/error);
-/// 3) OSM Nominatim fallback.
+/// Multi-tier place search:
+/// 1) Direct `lat, lon` + instant offline campus landmarks, favorites & embedded China regions;
+/// 2) Amap Place Text API when `amap_key` is non-empty;
+/// 3) Free keyless ArcGIS World Geocoder (WGS-84, region-biased);
+/// 4) OSM Nominatim fallback (auto-respecting Windows system proxy).
 pub fn search_place(
     query: &str,
     amap_key: &str,
     campus_landmarks: &[Landmark],
     favorites: &[FavoritePlace],
+    include_online: bool,
+) -> Vec<PlaceResult> {
+    search_place_with_context(
+        query,
+        amap_key,
+        campus_landmarks,
+        favorites,
+        None,
+        None,
+        include_online,
+    )
+}
+
+pub fn search_place_with_context(
+    query: &str,
+    amap_key: &str,
+    campus_landmarks: &[Landmark],
+    favorites: &[FavoritePlace],
+    region_hint: Option<&str>,
+    bias_center: Option<(f64, f64)>,
     include_online: bool,
 ) -> Vec<PlaceResult> {
     let q = query.trim();
@@ -1009,7 +1448,7 @@ pub fn search_place(
             } else if !fav.note.is_empty() {
                 fav.note.clone()
             } else {
-                "我的收藏".to_string()
+                "自定义地点".to_string()
             };
             push_unique_place(
                 &mut results,
@@ -1027,6 +1466,11 @@ pub fn search_place(
         }
     }
 
+    // 1d. Instant offline China province/city/district index (0ms, works without network)
+    for rec in match_offline_china_regions(q, 4) {
+        push_unique_place(&mut results, &mut seen, limit, rec);
+    }
+
     if results.len() >= limit || !include_online {
         return results;
     }
@@ -1035,7 +1479,7 @@ pub fn search_place(
     let key_trimmed = amap_key.trim();
     if !key_trimmed.is_empty() {
         let before = results.len();
-        for rec in query_amap_places(q, key_trimmed, limit) {
+        for rec in query_amap_places(q, key_trimmed, region_hint, limit) {
             push_unique_place(&mut results, &mut seen, limit, rec);
         }
         if results.len() > before || results.len() >= limit {
@@ -1043,8 +1487,17 @@ pub fn search_place(
         }
     }
 
-    // 3. OSM Nominatim fallback
-    for rec in query_nominatim_places(q, limit) {
+    // 3. Free keyless ArcGIS World Geocoder (fast, accurate Chinese POIs, WGS-84)
+    let before_arcgis = results.len();
+    for rec in query_arcgis_places(q, region_hint, bias_center, limit) {
+        push_unique_place(&mut results, &mut seen, limit, rec);
+    }
+    if results.len() > before_arcgis || results.len() >= limit {
+        return results;
+    }
+
+    // 4. OSM Nominatim fallback (proxy-aware)
+    for rec in query_nominatim_places(q, region_hint, limit) {
         push_unique_place(&mut results, &mut seen, limit, rec);
     }
 
@@ -1270,5 +1723,26 @@ mod tests {
         let fav_hits = search_place("北门打卡", "", &landmarks, &favs, false);
         assert_eq!(fav_hits.len(), 1);
         assert_eq!(fav_hits[0].source, "favorite");
+
+        // Offline China region match ("江夏区" & "湖北 武汉 江夏")
+        let reg_hits = search_place("江夏区", "", &[], &[], false);
+        assert!(!reg_hits.is_empty());
+        assert_eq!(reg_hits[0].source, "region");
+        assert_eq!(reg_hits[0].name, "江夏区");
+        assert!(reg_hits[0].address.contains("武汉"));
+
+        let combo_hits = search_place("湖北-武汉-江夏", "", &[], &[], false);
+        assert!(!combo_hits.is_empty());
+        assert_eq!(combo_hits[0].name, "江夏区");
+
+        // Windows proxy parser check
+        assert_eq!(
+            parse_windows_proxy_server("127.0.0.1:10808"),
+            Some("http://127.0.0.1:10808".to_string())
+        );
+        assert_eq!(
+            parse_windows_proxy_server("http=127.0.0.1:7890;https=127.0.0.1:7891"),
+            Some("http://127.0.0.1:7891".to_string())
+        );
     }
 }

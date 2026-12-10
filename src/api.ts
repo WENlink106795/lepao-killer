@@ -167,8 +167,13 @@ export const api = {
   get_app_state: (): Promise<AppState> => ipc('get_app_state'),
   get_tick_state: (): Promise<TickState> => ipc('get_tick_state'),
 
-  search_place: (args: { query: string; amapKey?: string }): Promise<PlaceSearchResult[]> =>
-    ipc('search_place', args),
+  search_place: (args: {
+    query: string;
+    amapKey?: string;
+    regionHint?: string;
+    biasLat?: number;
+    biasLon?: number;
+  }): Promise<PlaceSearchResult[]> => ipc('search_place', args),
   set_start_position: (args: {
     lat: number;
     lon: number;

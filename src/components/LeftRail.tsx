@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   Compass,
@@ -24,6 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
+import chinaRegionsRaw from '../data/chinaRegions.json';
 import type {
   CampusProfile,
   FavoriteSpot,
@@ -33,6 +34,15 @@ import type {
   PresetEntry,
   RouteState,
 } from '../types';
+
+interface RegionNode {
+  n: string;
+  a: number;
+  o: number;
+  c?: RegionNode[];
+}
+
+const CHINA_REGIONS = chinaRegionsRaw as RegionNode[];
 
 interface LeftRailProps {
   activeTab: NavTab;
@@ -46,7 +56,7 @@ interface LeftRailProps {
   pickSpotMode?: boolean;
   pickedSpotPos?: { pt: LatLon; seq: number } | null;
   onChangeTab: (tab: NavTab) => void;
-  onFocusPoint: (pt: LatLon, label?: string) => void;
+  onFocusPoint: (pt: LatLon, label?: string, zoom?: number) => void;
   onSetStartHere: (pt: LatLon, moveCurrent: boolean) => void;
   onLocateUserGps: () => void;
   onReadMumuGps: () => void;
@@ -103,13 +113,90 @@ export function LeftRail({
 }: LeftRailProps) {
   const [query, setQuery] = useState('');
   const [searching, setSearching] = useState(false);
+  const [searchTouched, setSearchTouched] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
   const [searchResults, setSearchResults] = useState<PlaceSearchResult[]>([]);
+  const [provName, setProvName] = useState('');
+  const [cityName, setCityName] = useState('');
+  const [distName, setDistName] = useState('');
   const [presetName, setPresetName] = useState('');
   const [spotFormOpen, setSpotFormOpen] = useState(false);
   const [editingSpotId, setEditingSpotId] = useState<string | null>(null);
   const [spotName, setSpotName] = useState('');
   const [spotCoordText, setSpotCoordText] = useState('');
   const [spotError, setSpotError] = useState<string | null>(null);
+
+  const selectedProvince = useMemo(
+    () => CHINA_REGIONS.find((p) => p.n === provName) ?? null,
+    [provName]
+  );
+  const cities = selectedProvince?.c ?? [];
+  const selectedCity = useMemo(
+    () => cities.find((c) => c.n === cityName) ?? null,
+    [cities, cityName]
+  );
+  const districts = selectedCity?.c ?? [];
+  const selectedDistrict = useMemo(
+    () => districts.find((d) => d.n === distName) ?? null,
+    [districts, distName]
+  );
+
+  const activeRegionLabel = useMemo(() => {
+    const parts = [provName, cityName !== provName ? cityName : '', distName].filter(Boolean);
+    return parts.join(' · ');
+  }, [provName, cityName, distName]);
+
+  const activeRegionHint = useMemo(() => {
+    const parts = [provName, cityName !== provName ? cityName : '', distName].filter(Boolean);
+    return parts.join('');
+  }, [provName, cityName, distName]);
+
+  const activeRegionCenter = useMemo<LatLon | null>(() => {
+    const node = selectedDistrict ?? selectedCity ?? selectedProvince;
+    return node ? { lat: node.a, lon: node.o } : null;
+  }, [selectedDistrict, selectedCity, selectedProvince]);
+
+  const handleSelectProvince = (nextProv: string) => {
+    setProvName(nextProv);
+    setCityName('');
+    setDistName('');
+    if (!nextProv) return;
+    const pNode = CHINA_REGIONS.find((p) => p.n === nextProv);
+    if (!pNode) return;
+    // Municipalities (e.g. 北京 -> 北京市) only have 1 city: auto-select it for smoother 2-click UX
+    if (pNode.c && pNode.c.length === 1) {
+      const onlyCity = pNode.c[0];
+      setCityName(onlyCity.n);
+      onFocusPoint({ lat: onlyCity.a, lon: onlyCity.o }, onlyCity.n, 11);
+    } else {
+      onFocusPoint({ lat: pNode.a, lon: pNode.o }, pNode.n, 7);
+    }
+  };
+
+  const handleSelectCity = (nextCity: string) => {
+    setCityName(nextCity);
+    setDistName('');
+    if (!nextCity) return;
+    const cNode = cities.find((c) => c.n === nextCity);
+    if (cNode) {
+      onFocusPoint({ lat: cNode.a, lon: cNode.o }, cNode.n, 11);
+    }
+  };
+
+  const handleSelectDistrict = (nextDist: string) => {
+    setDistName(nextDist);
+    if (!nextDist) return;
+    const dNode = districts.find((d) => d.n === nextDist);
+    if (dNode) {
+      onFocusPoint({ lat: dNode.a, lon: dNode.o }, dNode.n, 14);
+    }
+  };
+
+  const resetRegion = () => {
+    setProvName('');
+    setCityName('');
+    setDistName('');
+  };
 
   useEffect(() => {
     if (!pickedSpotPos) return;
@@ -170,6 +257,8 @@ export function LeftRail({
     const q = query.trim();
     if (!q) {
       setSearchResults([]);
+      setSearchTouched(false);
+      setSearchError(null);
       return;
     }
     const coordMatch = q.match(/^(-?\d+(?:\.\d+)?)\s*[,，\s]\s*(-?\d+(?:\.\d+)?)$/);
@@ -177,13 +266,24 @@ export function LeftRail({
       const lat = Number(coordMatch[1]);
       const lon = Number(coordMatch[2]);
       if (Number.isFinite(lat) && Number.isFinite(lon)) {
-        onFocusPoint({ lat, lon }, '坐标跳转');
+        onFocusPoint({ lat, lon }, '坐标跳转', 17);
       }
     }
     setSearching(true);
+    setSearchTouched(true);
+    setSearchError(null);
     try {
-      const res = await api.search_place({ query: q, amapKey: amapKey || undefined });
+      const res = await api.search_place({
+        query: q,
+        amapKey: amapKey || undefined,
+        regionHint: activeRegionHint || undefined,
+        biasLat: activeRegionCenter?.lat ?? currentPos.lat,
+        biasLon: activeRegionCenter?.lon ?? currentPos.lon,
+      });
       setSearchResults(res);
+    } catch (err: unknown) {
+      setSearchResults([]);
+      setSearchError(typeof err === 'string' ? err : '地名搜索失败，请检查网络或直接用省-市-区选区');
     } finally {
       setSearching(false);
     }
@@ -228,12 +328,12 @@ export function LeftRail({
         </button>
       </div>
 
-      {/* 定位与自定义地点卡 */}
+      {/* 定位与选区卡 */}
       <section className="rail-card">
         <div className="rail-card-head">
           <span className="rail-card-title">
             <Compass size={13} />
-            定位与自定义地点
+            定位与选区
           </span>
         </div>
 
@@ -255,20 +355,111 @@ export function LeftRail({
             title="从 MuMu12 读取当前虚拟定位"
           >
             <Navigation size={11} />
-            读取 MuMu GPS
+            读取 MuMu
           </button>
         </div>
 
+        {/* 省 → 市 → 区/县 逐级手选区域 */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+          <div style={{ fontSize: '0.64rem', color: 'var(--text-tertiary)' }}>
+            手选区域（省 → 市 → 区/县，选即缩放）
+          </div>
+          <div className="region-cascade-grid">
+            <select
+              className="select region-select"
+              value={provName}
+              onChange={(e) => handleSelectProvince(e.target.value)}
+              title="选择省份或直辖市"
+            >
+              <option value="">省份</option>
+              {CHINA_REGIONS.map((p) => (
+                <option key={p.n} value={p.n}>
+                  {p.n}
+                </option>
+              ))}
+            </select>
+            <select
+              className="select region-select"
+              value={cityName}
+              disabled={!selectedProvince || cities.length === 0}
+              onChange={(e) => handleSelectCity(e.target.value)}
+              title="选择城市"
+            >
+              <option value="">城市</option>
+              {cities.map((c) => (
+                <option key={c.n} value={c.n}>
+                  {c.n}
+                </option>
+              ))}
+            </select>
+            <select
+              className="select region-select"
+              value={distName}
+              disabled={!selectedCity || districts.length === 0}
+              onChange={(e) => handleSelectDistrict(e.target.value)}
+              title="选择区或县"
+            >
+              <option value="">区县</option>
+              {districts.map((d) => (
+                <option key={d.n} value={d.n}>
+                  {d.n}
+                </option>
+              ))}
+            </select>
+          </div>
+          {activeRegionLabel && (
+            <div className="region-crumb">
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                已选：{activeRegionLabel}
+              </span>
+              <button
+                type="button"
+                className="icon-btn"
+                style={{ width: 16, height: 16 }}
+                title="清空区域筛选"
+                onClick={resetRegion}
+              >
+                <X size={10} />
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* 智能地名搜索 */}
         <div style={{ display: 'flex', gap: 5 }}>
           <input
             className="input"
             value={query}
-            placeholder="搜地名或输入 lat, lon"
-            onChange={(e) => setQuery(e.target.value)}
+            placeholder={
+              activeRegionLabel ? `在当前区域搜学校/操场...` : '搜学校、地名或 lat, lon'
+            }
+            onChange={(e) => {
+              setQuery(e.target.value);
+              if (!e.target.value.trim()) {
+                setSearchResults([]);
+                setSearchTouched(false);
+                setSearchError(null);
+              }
+            }}
             onKeyDown={(e) => {
               if (e.key === 'Enter') void handleSearch();
             }}
           />
+          {query && (
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => {
+                setQuery('');
+                setSearchResults([]);
+                setSearchTouched(false);
+                setSearchError(null);
+              }}
+              title="清空搜索"
+            >
+              <X size={12} />
+            </button>
+          )}
           <button
             type="button"
             className="icon-btn"
@@ -276,24 +467,42 @@ export function LeftRail({
             disabled={searching}
             title="搜索地名或直接跳转到坐标"
           >
-            <Search size={13} />
+            {searching ? <Loader2 size={13} className="spin" /> : <Search size={13} />}
           </button>
         </div>
 
+        {searchError && (
+          <div style={{ fontSize: '0.64rem', color: 'var(--danger)', lineHeight: 1.4 }}>
+            {searchError}
+          </div>
+        )}
+
+        {!searching && searchTouched && !searchError && searchResults.length === 0 && (
+          <div style={{ fontSize: '0.64rem', color: 'var(--text-tertiary)', lineHeight: 1.45 }}>
+            未找到「{query.trim()}」，可尝试先选上方省/市/区再搜，或直接粘贴「纬度, 经度」。
+          </div>
+        )}
+
         {searchResults.length > 0 && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            {searchResults.slice(0, 5).map((item, idx) => (
+            {searchResults.slice(0, 6).map((item, idx) => (
               <div key={`${item.name}-${idx}`} className="list-row" style={{ justifyContent: 'space-between' }}>
                 <button
                   type="button"
                   style={{ flex: 1, textAlign: 'left', minWidth: 0 }}
-                  onClick={() => onFocusPoint({ lat: item.lat, lon: item.lon }, item.name)}
+                  onClick={() =>
+                    onFocusPoint(
+                      { lat: item.lat, lon: item.lon },
+                      item.name,
+                      item.source === 'region' ? 13 : 16
+                    )
+                  }
                 >
                   <div style={{ fontSize: '0.72rem', fontWeight: 550, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     {item.name}
                   </div>
-                  <div style={{ fontSize: '0.62rem', color: 'var(--text-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {item.address || item.district}
+                  <div style={{ fontSize: '0.61rem', color: 'var(--text-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    [{item.district}] {item.address}
                   </div>
                 </button>
                 <button
