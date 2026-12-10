@@ -14,6 +14,7 @@ import {
 import { api, gcj02ToWgs84, haversineM, isTauriRuntime, wgs84ToGcj02 } from '../api';
 import type {
   CampusProfile,
+  FavoriteSpot,
   LatLon,
   MapLayerId,
   NavTab,
@@ -93,6 +94,7 @@ function chooseScaleBar(metersPerPx: number): { meters: number; px: number; labe
 interface MapWorkbenchProps {
   activeTab: NavTab;
   campus: CampusProfile;
+  favorites: FavoriteSpot[];
   route: RouteState;
   startPos: LatLon;
   currentPos: LatLon;
@@ -111,7 +113,9 @@ interface MapWorkbenchProps {
   roadSummary: RoadSourceSummary;
   focusRequest: { target: LatLon; seq: number } | null;
   locatingGps?: boolean;
+  pickSpotMode?: boolean;
   onLocateUserGps: () => void;
+  onPickSpotPos?: (pt: LatLon) => void;
   onChangeLayer: (layer: MapLayerId) => void;
   onToggleShowRoads: (show: boolean) => void;
   onRefreshRoads: (bbox: { latMin: number; lonMin: number; latMax: number; lonMax: number }) => void;
@@ -129,6 +133,7 @@ interface MapWorkbenchProps {
 export function MapWorkbench({
   activeTab,
   campus,
+  favorites,
   route,
   startPos,
   currentPos,
@@ -147,7 +152,9 @@ export function MapWorkbench({
   roadSummary,
   focusRequest,
   locatingGps = false,
+  pickSpotMode = false,
   onLocateUserGps,
+  onPickSpotPos,
   onChangeLayer,
   onToggleShowRoads,
   onRefreshRoads,
@@ -505,6 +512,28 @@ export function MapWorkbench({
       ctx.fillText(lm.name, p.x + 6, p.y + 4);
     }
 
+    // 4b. User Custom Spots (accent diamond pins)
+    for (const fav of favorites) {
+      const p = wgsToCanvas({ lat: fav.lat, lon: fav.lon });
+      if (p.x < -40 || p.x > cw + 40 || p.y < -40 || p.y > ch + 40) continue;
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y - 5);
+      ctx.lineTo(p.x + 5, p.y);
+      ctx.lineTo(p.x, p.y + 5);
+      ctx.lineTo(p.x - 5, p.y);
+      ctx.closePath();
+      ctx.fillStyle = accent;
+      ctx.fill();
+      ctx.strokeStyle = isDark ? '#0e1118' : '#ffffff';
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+      ctx.font = '600 11px "Segoe UI Variable Text", "Microsoft YaHei UI", sans-serif';
+      ctx.fillStyle = isDark ? 'rgba(240,244,255,0.9)' : 'rgba(20,25,37,0.9)';
+      ctx.fillText(fav.name, p.x + 8, p.y + 4);
+      ctx.restore();
+    }
+
     // 5. 6-Point Stadium Inner/Outer Dashed Rings
     const drawLoop = (pts: LatLon[], stroke: string, dash: number[], width: number) => {
       if (pts.length < 2) return;
@@ -735,6 +764,7 @@ export function MapWorkbench({
     showRoads,
     roadEdges,
     campus.landmarks,
+    favorites,
     route,
     trail,
     rejoinGuide,
@@ -862,7 +892,9 @@ export function MapWorkbench({
 
     if (drag.kind === 'pan' && !drag.moved && !drag.suppressClick && e.button === 0 && !e.shiftKey) {
       const pt = canvasToWgs(cx, cy);
-      if (pickStartMode) {
+      if (pickSpotMode && onPickSpotPos) {
+        onPickSpotPos(pt);
+      } else if (pickStartMode) {
         setPickStartMode(false);
         onPickStartPos(pt);
       } else if (activeTab === 'plan') {
@@ -1097,10 +1129,12 @@ export function MapWorkbench({
             路线
           </button>
 
-          <span style={{ marginLeft: 'auto', fontSize: '0.68rem', color: 'var(--text-tertiary)' }}>
-            {activeTab === 'plan'
-              ? '左键加点 · 拖拽平移 · 拖点微调 · 右键删点'
-              : '滚轮缩放 · 拖拽平移'}
+          <span style={{ marginLeft: 'auto', fontSize: '0.68rem', color: pickSpotMode ? 'var(--accent)' : 'var(--text-tertiary)' }}>
+            {pickSpotMode
+              ? '点选模式：左键点击地图即可拾取自定义地点坐标'
+              : activeTab === 'plan'
+                ? '左键加点 · 拖拽平移 · 拖点微调 · 右键删点'
+                : '滚轮缩放 · 拖拽平移'}
           </span>
         </div>
       </div>

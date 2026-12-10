@@ -176,7 +176,16 @@ export const api = {
   }): Promise<AppState> => ipc('set_start_position', args),
   add_favorite: (args: { name: string; lat: number; lon: number }): Promise<FavoriteSpot[]> =>
     ipc('add_favorite', args),
+  update_favorite: (args: {
+    id: string;
+    name: string;
+    lat: number;
+    lon: number;
+  }): Promise<FavoriteSpot[]> => ipc('update_favorite', args),
   remove_favorite: (args: { id: string }): Promise<FavoriteSpot[]> => ipc('remove_favorite', args),
+  remove_campus_landmark: (args: { id: string }): Promise<AppState> =>
+    ipc('remove_campus_landmark', args),
+  restore_campus_landmarks: (): Promise<AppState> => ipc('restore_campus_landmarks'),
   import_campus_dialog: (): Promise<AppState | null> => ipc('import_campus_dialog'),
   export_campus_dialog: (): Promise<string | null> => ipc('export_campus_dialog'),
   read_mumu_gps: (): Promise<LatLon | null> => ipc('read_mumu_gps'),
@@ -284,56 +293,7 @@ const BEIJING_DEFAULT_CAMPUS: CampusProfile = {
   defaultStart: { lat: 39.9042, lon: 116.4074 },
   stadiumAnchors: [],
   bbox: [39.88, 116.25, 40.03, 116.45],
-  landmarks: [
-    {
-      id: 'tiananmen',
-      name: '天安门广场',
-      category: 'landmark',
-      lat: 39.9042,
-      lon: 116.4074,
-      ...(() => {
-        const g = wgs84ToGcj02(39.9042, 116.4074);
-        return { gcjLat: g.lat, gcjLon: g.lon };
-      })(),
-      note: '北京市中心默认参考起点',
-    },
-    {
-      id: 'olympic_forest',
-      name: '奥林匹克森林公园',
-      category: 'stadium',
-      lat: 40.015,
-      lon: 116.3925,
-      ...(() => {
-        const g = wgs84ToGcj02(40.015, 116.3925);
-        return { gcjLat: g.lat, gcjLon: g.lon };
-      })(),
-      note: '北中轴经典环线跑步公园参考点',
-    },
-    {
-      id: 'beihai_park',
-      name: '北海公园',
-      category: 'landmark',
-      lat: 39.9255,
-      lon: 116.389,
-      ...(() => {
-        const g = wgs84ToGcj02(39.9255, 116.389);
-        return { gcjLat: g.lat, gcjLon: g.lon };
-      })(),
-      note: '市区公园参考点',
-    },
-    {
-      id: 'summer_palace',
-      name: '颐和园',
-      category: 'landmark',
-      lat: 39.9999,
-      lon: 116.2755,
-      ...(() => {
-        const g = wgs84ToGcj02(39.9999, 116.2755);
-        return { gcjLat: g.lat, gcjLon: g.lon };
-      })(),
-      note: '西郊园林参考点',
-    },
-  ],
+  landmarks: [],
 };
 
 interface MockInternals {
@@ -888,10 +848,37 @@ async function mockInvoke<T>(command: string, args: Record<string, unknown> = {}
       return structuredClone(m.state.favorites) as T;
     }
 
+    case 'update_favorite': {
+      const targetId = String(args.id || '');
+      m.state.favorites = m.state.favorites.map((f) =>
+        f.id === targetId
+          ? {
+              ...f,
+              name: String(args.name || f.name),
+              lat: Number(args.lat),
+              lon: Number(args.lon),
+            }
+          : f
+      );
+      return structuredClone(m.state.favorites) as T;
+    }
+
     case 'remove_favorite': {
       m.state.favorites = m.state.favorites.filter((f) => f.id !== args.id);
       return structuredClone(m.state.favorites) as T;
     }
+
+    case 'remove_campus_landmark': {
+      const targetId = String(args.id || '');
+      m.state.campus = {
+        ...m.state.campus,
+        landmarks: m.state.campus.landmarks.filter((lm) => lm.id !== targetId),
+      };
+      return structuredClone(m.state) as T;
+    }
+
+    case 'restore_campus_landmarks':
+      return structuredClone(m.state) as T;
 
     case 'import_campus_dialog':
     case 'route_import_dialog':

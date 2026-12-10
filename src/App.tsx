@@ -35,6 +35,9 @@ export default function App() {
   const [preflight, setPreflight] = useState<PreflightReport | null>(null);
   const [reconnecting, setReconnecting] = useState(false);
   const [locatingGps, setLocatingGps] = useState(false);
+  const [pickSpotMode, setPickSpotMode] = useState(false);
+  const [pickedSpotPos, setPickedSpotPos] = useState<{ pt: LatLon; seq: number } | null>(null);
+  const pickedSpotSeqRef = useRef(0);
   const [toast, setToast] = useState<{
     level: 'success' | 'warn' | 'danger' | 'info';
     message: string;
@@ -326,6 +329,8 @@ export default function App() {
           currentPos={app.tick.currentPos}
           amapKey={app.uiPrefs.amapKey}
           locatingGps={locatingGps}
+          pickSpotMode={pickSpotMode}
+          pickedSpotPos={pickedSpotPos}
           onChangeTab={setActiveTab}
           onFocusPoint={(pt) => requestFocus(pt)}
           onSetStartHere={(pt, moveCurrent) => {
@@ -346,14 +351,38 @@ export default function App() {
               }
             });
           }}
+          onTogglePickSpotMode={setPickSpotMode}
           onAddFavorite={(name, pt) => {
-            void api.add_favorite({ name, lat: pt.lat, lon: pt.lon }).then((favorites) => {
-              setApp((prev) => (prev ? { ...prev, favorites } : prev));
-            });
+            void api
+              .add_favorite({ name, lat: pt.lat, lon: pt.lon })
+              .then((favorites) => {
+                setApp((prev) => (prev ? { ...prev, favorites } : prev));
+                showToast('success', `已添加自定义地点「${name}」`);
+              })
+              .catch((err: unknown) => {
+                showToast('warn', typeof err === 'string' ? err : '添加自定义地点失败');
+              });
+          }}
+          onUpdateFavorite={(id, name, pt) => {
+            void api
+              .update_favorite({ id, name, lat: pt.lat, lon: pt.lon })
+              .then((favorites) => {
+                setApp((prev) => (prev ? { ...prev, favorites } : prev));
+                showToast('success', `已更新自定义地点「${name}」`);
+              })
+              .catch((err: unknown) => {
+                showToast('warn', typeof err === 'string' ? err : '更新自定义地点失败');
+              });
           }}
           onRemoveFavorite={(id) => {
             void api.remove_favorite({ id }).then((favorites) => {
               setApp((prev) => (prev ? { ...prev, favorites } : prev));
+            });
+          }}
+          onRemoveLandmark={(id) => {
+            void api.remove_campus_landmark({ id }).then((nextState) => {
+              setApp(nextState);
+              showToast('info', '已移除该校区地标');
             });
           }}
           onSavePreset={(name) => {
@@ -385,6 +414,7 @@ export default function App() {
         <MapWorkbench
           activeTab={activeTab}
           campus={app.campus}
+          favorites={app.favorites}
           route={app.route}
           startPos={app.startPos}
           currentPos={app.tick.currentPos}
@@ -403,7 +433,14 @@ export default function App() {
           roadSummary={app.roadSummary}
           focusRequest={focusRequest}
           locatingGps={locatingGps}
+          pickSpotMode={pickSpotMode}
           onLocateUserGps={handleLocateUserGps}
+          onPickSpotPos={(pt) => {
+            pickedSpotSeqRef.current += 1;
+            setPickedSpotPos({ pt, seq: pickedSpotSeqRef.current });
+            setPickSpotMode(false);
+            showToast('info', `已拾取坐标 ${pt.lat.toFixed(5)}, ${pt.lon.toFixed(5)}，请在左侧确认保存`);
+          }}
           onChangeLayer={(mapLayer: MapLayerId) => updateUiPrefs({ ...app.uiPrefs, mapLayer })}
           onToggleShowRoads={(showRoads) => updateUiPrefs({ ...app.uiPrefs, showRoads })}
           onRefreshRoads={(bbox) => {

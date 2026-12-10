@@ -92,21 +92,7 @@ fn to_wgs84_checked(lat: f64, lon: f64, coord: CoordSystem) -> Result<(f64, f64)
     Ok(convert_coord(lat, lon, coord, CoordSystem::Wgs84))
 }
 
-fn make_beijing_landmark(id: &str, name: &str, category: &str, lat: f64, lon: f64, note: &str) -> Landmark {
-    let (glat, glon) = wgs84_to_gcj02(lat, lon);
-    Landmark {
-        id: id.to_string(),
-        name: name.to_string(),
-        category: category.to_string(),
-        lat: round6(lat),
-        lon: round6(lon),
-        gcj_lat: round6(glat),
-        gcj_lon: round6(glon),
-        note: note.to_string(),
-    }
-}
-
-/// Return the neutral built-in Beijing default profile (no school-specific data).
+/// Return the neutral built-in Beijing default profile (no school-specific or tourist preset data).
 pub fn builtin_beijing_default_profile() -> CampusProfile {
     let (glat, glon) = wgs84_to_gcj02(DEFAULT_START_LAT, DEFAULT_START_LON);
     CampusProfile {
@@ -123,40 +109,7 @@ pub fn builtin_beijing_default_profile() -> CampusProfile {
         stadium_anchors_gcj02: Vec::new(),
         bbox: Some([39.8942, 116.3974, 39.9142, 116.4174]),
         roads_file: None,
-        landmarks: vec![
-            make_beijing_landmark(
-                "tiananmen",
-                "天安门广场",
-                "landmark",
-                39.9042,
-                116.4074,
-                "北京市中心默认坐标参考点",
-            ),
-            make_beijing_landmark(
-                "olympic_forest",
-                "奥林匹克森林公园",
-                "park",
-                40.0150,
-                116.3925,
-                "北京北部城市公园跑道参考点",
-            ),
-            make_beijing_landmark(
-                "beihai_park",
-                "北海公园",
-                "park",
-                39.9255,
-                116.3890,
-                "北京城区环湖参考点",
-            ),
-            make_beijing_landmark(
-                "summer_palace",
-                "颐和园",
-                "park",
-                39.9999,
-                116.2755,
-                "北京西郊公园参考点",
-            ),
-        ],
+        landmarks: Vec::new(),
         source_path: None,
     }
 }
@@ -452,7 +405,7 @@ mod tests {
         assert!((profile.default_start_lat() - DEFAULT_START_LAT).abs() < 1e-6);
         assert!((profile.default_start_lon() - DEFAULT_START_LON).abs() < 1e-6);
         assert!(profile.stadium_anchors_wgs84.is_empty());
-        assert_eq!(profile.landmarks.len(), 4);
+        assert!(profile.landmarks.is_empty());
         assert_eq!(REQUIRED_ANDROID_VERSION, "12");
     }
 

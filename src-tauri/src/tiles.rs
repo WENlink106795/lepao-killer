@@ -256,8 +256,8 @@ impl TileCache {
             }
         }
         directories::BaseDirs::new()
-            .map(|b| b.home_dir().join(".cache").join("budao-lepao").join("tiles"))
-            .unwrap_or_else(|| PathBuf::from(".cache").join("budao-lepao").join("tiles"))
+            .map(|b| b.home_dir().join(".cache").join("lepao-killer").join("tiles"))
+            .unwrap_or_else(|| PathBuf::from(".cache").join("lepao-killer").join("tiles"))
     }
 
     pub fn cache_dir(&self) -> &Path {

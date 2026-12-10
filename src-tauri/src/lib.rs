@@ -1099,7 +1099,12 @@ impl CoreState {
         let snap = self.engine.snapshot();
         let pace_config = PaceConfigDto::from(self.engine.pace_profile().config());
         let ui_prefs = UiPrefsDto::from(&self.ui_prefs);
-        let campus = CampusProfileDto::from(&self.campus);
+        let mut campus = CampusProfileDto::from(&self.campus);
+        if !self.ui_prefs.hidden_landmark_ids.is_empty() {
+            campus
+                .landmarks
+                .retain(|lm| !self.ui_prefs.hidden_landmark_ids.contains(&lm.id));
+        }
         let start_pos = self.engine.start_pos();
         let tick = self.tick_state_dto();
 
@@ -1286,8 +1291,15 @@ async fn search_place(
 ) -> Result<Vec<PlaceSearchResultDto>, String> {
     let (landmarks, favorites, default_key, short_name) = {
         let core = state.lock().map_err(|_| "内部状态锁异常".to_string())?;
+        let visible_landmarks: Vec<_> = core
+            .campus
+            .landmarks
+            .iter()
+            .filter(|lm| !core.ui_prefs.hidden_landmark_ids.contains(&lm.id))
+            .cloned()
+            .collect();
         (
-            core.campus.landmarks.clone(),
+            visible_landmarks,
             core.preset_store.list_favorites(),
             core.ui_prefs.amap_key.clone(),
             core.campus.short_name.clone(),
@@ -1368,6 +1380,26 @@ fn add_favorite(
 }
 
 #[tauri::command]
+fn update_favorite(
+    state: State<'_, AppState>,
+    id: String,
+    name: String,
+    lat: f64,
+    lon: f64,
+) -> Result<Vec<FavoriteSpotDto>, String> {
+    let mut core = state.lock().map_err(|_| "内部状态锁异常".to_string())?;
+    core.preset_store
+        .update_favorite(&id, &name, lat, lon, CoordSystem::Wgs84)?;
+    core.push_log("info", format!("已更新自定义地点：{name}"));
+    Ok(core
+        .preset_store
+        .list_favorites()
+        .iter()
+        .map(FavoriteSpotDto::from)
+        .collect())
+}
+
+#[tauri::command]
 fn remove_favorite(
     state: State<'_, AppState>,
     id: String,
@@ -1380,6 +1412,28 @@ fn remove_favorite(
         .iter()
         .map(FavoriteSpotDto::from)
         .collect())
+}
+
+#[tauri::command]
+fn remove_campus_landmark(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<AppStateDto, String> {
+    let target = id.trim().to_string();
+    let mut core = state.lock().map_err(|_| "内部状态锁异常".to_string())?;
+    if !target.is_empty() && !core.ui_prefs.hidden_landmark_ids.contains(&target) {
+        core.ui_prefs.hidden_landmark_ids.push(target);
+        let _ = core.ui_prefs.save();
+    }
+    Ok(core.app_state_dto())
+}
+
+#[tauri::command]
+fn restore_campus_landmarks(state: State<'_, AppState>) -> Result<AppStateDto, String> {
+    let mut core = state.lock().map_err(|_| "内部状态锁异常".to_string())?;
+    core.ui_prefs.hidden_landmark_ids.clear();
+    let _ = core.ui_prefs.save();
+    Ok(core.app_state_dto())
 }
 
 #[tauri::command]
@@ -1406,6 +1460,7 @@ async fn import_campus_dialog(state: State<'_, AppState>) -> Result<Option<AppSt
     let name = loaded.campus_name.clone();
     core.campus = loaded;
     core.ui_prefs.campus_file = Some(path.to_string_lossy().to_string());
+    core.ui_prefs.hidden_landmark_ids.clear();
     let _ = core.ui_prefs.save();
 
     core.engine.set_start(start.lat, start.lon);
@@ -2686,7 +2741,10 @@ pub fn run() {
             search_place,
             set_start_position,
             add_favorite,
+            update_favorite,
             remove_favorite,
+            remove_campus_landmark,
+            restore_campus_landmarks,
             import_campus_dialog,
             export_campus_dialog,
             read_mumu_gps,
@@ -2818,7 +2876,7 @@ mod tests {
         assert!(campus["defaultStart"]["lat"].is_f64());
         assert!(campus["defaultStart"]["lon"].is_f64());
         assert!(campus["stadiumAnchors"].as_array().unwrap().is_empty());
-        assert!(campus["landmarks"][0]["gcjLat"].is_f64());
+        assert!(campus["landmarks"].as_array().unwrap().is_empty());
 
         // UiPrefs keys
         let prefs = &val["uiPrefs"];

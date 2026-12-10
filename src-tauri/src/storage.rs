@@ -59,8 +59,8 @@ pub fn default_config_dir() -> PathBuf {
         }
     }
     directories::BaseDirs::new()
-        .map(|b| b.home_dir().join(".config").join("budao-lepao"))
-        .unwrap_or_else(|| PathBuf::from(".config").join("budao-lepao"))
+        .map(|b| b.home_dir().join(".config").join("lepao-killer"))
+        .unwrap_or_else(|| PathBuf::from(".config").join("lepao-killer"))
 }
 
 fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -110,6 +110,8 @@ pub struct UiPrefs {
     pub pace_config: PaceConfig,
     #[serde(default)]
     pub campus_file: Option<String>,
+    #[serde(default)]
+    pub hidden_landmark_ids: Vec<String>,
 }
 
 impl Default for UiPrefs {
@@ -123,6 +125,7 @@ impl Default for UiPrefs {
             amap_key: String::new(),
             pace_config: PaceConfig::default(),
             campus_file: None,
+            hidden_landmark_ids: Vec::new(),
         }
     }
 }
@@ -483,6 +486,52 @@ impl PresetStore {
         items.push(entry.clone());
         write_json_atomic(&self.favorites_path, &items)?;
         Ok(entry)
+    }
+
+    pub fn update_favorite(
+        &self,
+        id: &str,
+        name: &str,
+        lat: f64,
+        lon: f64,
+        coord_system: CoordSystem,
+    ) -> Result<FavoritePlace, String> {
+        let target_id = id.trim();
+        if target_id.is_empty() {
+            return Err("自定义地点 ID 不能为空".to_string());
+        }
+        if !lat.is_finite() || !lon.is_finite() {
+            return Err("地点坐标包含非法数值".to_string());
+        }
+        if lat > 60.0 && (-60.0..=60.0).contains(&lon) {
+            return Err("经纬度顺序可能填反（请先填纬度，后填经度）".to_string());
+        }
+        if !LatLon::new(lat, lon).is_valid() {
+            return Err("地点坐标超出有效范围".to_string());
+        }
+
+        let (wlat, wlon) = convert_coord(lat, lon, coord_system, CoordSystem::Wgs84);
+        let (glat, glon) = wgs84_to_gcj02(wlat, wlon);
+        let clean_name = name.trim();
+        let final_name = if clean_name.is_empty() {
+            "未命名地点".to_string()
+        } else {
+            clean_name.to_string()
+        };
+
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut items = self.read_favorites_unlocked();
+        let Some(pos) = items.iter().position(|it| it.id == target_id) else {
+            return Err(format!("未找到自定义地点：{target_id}"));
+        };
+        items[pos].name = final_name;
+        items[pos].lat = round6(wlat);
+        items[pos].lon = round6(wlon);
+        items[pos].gcj_lat = round6(glat);
+        items[pos].gcj_lon = round6(glon);
+        let updated = items[pos].clone();
+        write_json_atomic(&self.favorites_path, &items)?;
+        Ok(updated)
     }
 
     pub fn remove_favorite(&self, id_or_name: &str) -> Result<bool, String> {
@@ -1005,7 +1054,6 @@ pub fn search_place(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::campus::builtin_beijing_default_profile;
     use crate::pace_profile::HumanPaceProfile;
     use crate::routes::{LoopType, RouteMode};
     use crate::sim::SimRunDriver;
@@ -1040,6 +1088,7 @@ mod tests {
                 ..PaceConfig::default()
             },
             campus_file: Some("custom.campus.json".to_string()),
+            hidden_landmark_ids: vec!["demo_lm".to_string()],
         };
         prefs.save_to(&path).expect("save UiPrefs");
         assert!(path.is_file());
@@ -1143,6 +1192,13 @@ mod tests {
         let favs = store.list_favorites();
         assert_eq!(favs.len(), 1);
 
+        let renamed = store
+            .update_favorite(&fav.id, "东侧操场入口", 39.905100, 116.408200, CoordSystem::Wgs84)
+            .expect("update favorite");
+        assert_eq!(renamed.id, fav.id);
+        assert_eq!(renamed.name, "东侧操场入口");
+        assert!((renamed.lat - 39.905100).abs() < 1e-6);
+
         let mut doc = RouteDocument::new(
             vec![
                 LatLon::new(39.904200, 116.407400),
@@ -1178,7 +1234,16 @@ mod tests {
 
     #[test]
     fn test_search_place_offline_landmarks_favorites_and_direct_coords() {
-        let campus = builtin_beijing_default_profile();
+        let landmarks = vec![Landmark {
+            id: "demo_stadium".to_string(),
+            name: "测试主田径场".to_string(),
+            category: "stadium".to_string(),
+            lat: 39.9050,
+            lon: 116.4075,
+            gcj_lat: 39.9064,
+            gcj_lon: 116.4137,
+            note: "测试地标".to_string(),
+        }];
         let favs = vec![FavoritePlace {
             id: "f1".to_string(),
             name: "北门打卡点".to_string(),
@@ -1191,18 +1256,18 @@ mod tests {
         }];
 
         // Direct "lat, lon" parsing
-        let coord_hits = search_place("39.904200, 116.407400", "", &campus.landmarks, &favs, false);
+        let coord_hits = search_place("39.904200, 116.407400", "", &landmarks, &favs, false);
         assert_eq!(coord_hits.len(), 1);
         assert_eq!(coord_hits[0].source, "coords");
         assert!((coord_hits[0].lat - 39.904200).abs() < 1e-6);
 
         // Campus landmark match
-        let lm_hits = search_place("奥林匹克", "", &campus.landmarks, &favs, false);
+        let lm_hits = search_place("田径场", "", &landmarks, &favs, false);
         assert!(!lm_hits.is_empty());
         assert_eq!(lm_hits[0].source, "landmark");
 
         // Favorite match
-        let fav_hits = search_place("北门打卡", "", &campus.landmarks, &favs, false);
+        let fav_hits = search_place("北门打卡", "", &landmarks, &favs, false);
         assert_eq!(fav_hits.len(), 1);
         assert_eq!(fav_hits[0].source, "favorite");
     }

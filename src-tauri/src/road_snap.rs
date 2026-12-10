@@ -628,12 +628,12 @@ pub fn resolve_cache_dir(cache_dir: Option<&Path>) -> PathBuf {
         }
     }
     if let Some(base) = directories::BaseDirs::new() {
-        return base.home_dir().join(".cache").join("budao-lepao").join("roads");
+        return base.home_dir().join(".cache").join("lepao-killer").join("roads");
     }
     if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
-        return PathBuf::from(home).join(".cache").join("budao-lepao").join("roads");
+        return PathBuf::from(home).join(".cache").join("lepao-killer").join("roads");
     }
-    PathBuf::from(".cache").join("budao-lepao").join("roads")
+    PathBuf::from(".cache").join("lepao-killer").join("roads")
 }
 
 #[inline]

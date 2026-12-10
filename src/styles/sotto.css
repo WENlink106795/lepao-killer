@@ -971,12 +971,17 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 5px;
 }
+.landmark-chip-wrap {
+  position: relative;
+  min-width: 0;
+}
 .landmark-chip {
+  width: 100%;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 1px;
-  padding: 6px 8px;
+  padding: 6px 22px 6px 8px;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
   background: var(--bg-input);
@@ -987,6 +992,25 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
 .landmark-chip:hover {
   background: var(--bg-hover);
   border-color: color-mix(in srgb, var(--accent) 36%, var(--border));
+}
+.landmark-chip-del {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-tertiary);
+  opacity: 0.6;
+  transition: opacity var(--dur-fast) var(--ease-soft), background var(--dur-fast) var(--ease-soft), color var(--dur-fast) var(--ease-soft);
+}
+.landmark-chip-wrap:hover .landmark-chip-del { opacity: 1; }
+.landmark-chip-del:hover {
+  background: color-mix(in srgb, var(--danger) 18%, transparent);
+  color: var(--danger);
 }
 .landmark-chip-name {
   width: 100%;
@@ -1000,6 +1024,24 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
 .landmark-chip-cat {
   font-size: 0.6rem;
   color: var(--text-tertiary);
+}
+
+.custom-spot-form {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 8px;
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--border));
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--bg-input) 88%, var(--accent) 4%);
+}
+.custom-spot-meta {
+  font-size: 0.6rem;
+  color: var(--text-tertiary);
+  font-family: var(--font-mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .list-row {

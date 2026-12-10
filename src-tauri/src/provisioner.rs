@@ -79,12 +79,12 @@ pub fn cache_root() -> PathBuf {
         }
     }
     if let Some(base) = directories::BaseDirs::new() {
-        return base.home_dir().join(".cache").join("budao-lepao");
+        return base.home_dir().join(".cache").join("lepao-killer");
     }
     if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
-        return PathBuf::from(home).join(".cache").join("budao-lepao");
+        return PathBuf::from(home).join(".cache").join("lepao-killer");
     }
-    std::env::temp_dir().join("budao-lepao-cache")
+    std::env::temp_dir().join("lepao-killer-cache")
 }
 
 pub fn sha256_file(path: &Path) -> Result<String, String> {
