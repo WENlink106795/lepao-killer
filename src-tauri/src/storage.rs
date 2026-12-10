@@ -1,0 +1,1209 @@
+//! Local JSON persistence for UI prefs, run checkpoints, favorite spots, route presets, and 3-tier place search.
+
+use crate::campus::Landmark;
+use crate::geo::{convert_coord, gcj02_to_wgs84, wgs84_to_gcj02, CoordSystem, LatLon};
+use crate::pace_profile::{PaceConfig, PaceProfileState};
+use crate::routes::RouteDocument;
+use crate::sim::SimDriverState;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+static HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+
+const SEARCH_TIMEOUT_S: u64 = 4;
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_accent() -> String {
+    "fog-blue".to_string()
+}
+
+fn default_mode() -> String {
+    "dark".to_string()
+}
+
+fn default_tile_layer() -> String {
+    "amap_dark".to_string()
+}
+
+fn default_version_one() -> u32 {
+    1
+}
+
+#[inline]
+fn round6(v: f64) -> f64 {
+    (v * 1e6).round() / 1e6
+}
+
+fn now_unix_s() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+pub fn default_config_dir() -> PathBuf {
+    if let Ok(env_dir) = std::env::var("LEPAO_CONFIG_DIR") {
+        let trimmed = env_dir.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    directories::BaseDirs::new()
+        .map(|b| b.home_dir().join(".config").join("budao-lepao"))
+        .unwrap_or_else(|| PathBuf::from(".config").join("budao-lepao"))
+}
+
+fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|e| format!("创建配置目录失败: {e}"))?;
+        }
+    }
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("tmp.{}.{}", std::process::id(), seq));
+    if let Err(e) = fs::write(&tmp, bytes) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("写入临时文件失败: {e}"));
+    }
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("原子替换文件失败: {e}"));
+    }
+    Ok(())
+}
+
+fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(value)
+        .map_err(|e| format!("序列化 JSON 失败: {e}"))?
+        + "\n";
+    write_atomic_bytes(path, text.as_bytes())
+}
+
+// ---------- UiPrefs ----------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UiPrefs {
+    #[serde(default = "default_accent")]
+    pub accent: String,
+    #[serde(default = "default_mode")]
+    pub mode: String,
+    #[serde(default = "default_tile_layer")]
+    pub tile_layer: String,
+    #[serde(default = "default_true")]
+    pub show_road_overlay: bool,
+    #[serde(default = "default_true")]
+    pub follow_runner: bool,
+    #[serde(default)]
+    pub amap_key: String,
+    #[serde(default)]
+    pub pace_config: PaceConfig,
+    #[serde(default)]
+    pub campus_file: Option<String>,
+}
+
+impl Default for UiPrefs {
+    fn default() -> Self {
+        Self {
+            accent: default_accent(),
+            mode: default_mode(),
+            tile_layer: default_tile_layer(),
+            show_road_overlay: true,
+            follow_runner: true,
+            amap_key: String::new(),
+            pace_config: PaceConfig::default(),
+            campus_file: None,
+        }
+    }
+}
+
+impl UiPrefs {
+    pub fn resolve_path() -> PathBuf {
+        if let Ok(env_path) = std::env::var("LEPAO_UI_CONFIG_PATH") {
+            let trimmed = env_path.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed);
+            }
+        }
+        default_config_dir().join("console_ui.json")
+    }
+
+    pub fn load() -> Self {
+        Self::load_from(&Self::resolve_path())
+    }
+
+    pub fn load_from(path: &Path) -> Self {
+        let Ok(raw) = fs::read_to_string(path) else {
+            return Self::default();
+        };
+        serde_json::from_str::<Self>(raw.trim_start_matches('\u{feff}')).unwrap_or_default()
+    }
+
+    pub fn save(&self) -> Result<PathBuf, String> {
+        let path = Self::resolve_path();
+        self.save_to(&path)?;
+        Ok(path)
+    }
+
+    pub fn save_to(&self, path: &Path) -> Result<(), String> {
+        write_json_atomic(path, self)
+    }
+}
+
+// ---------- RunCheckpoint & RunProgressStore ----------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunCheckpoint {
+    #[serde(default = "default_version_one")]
+    pub version: u32,
+    #[serde(default)]
+    pub route_sig: String,
+    #[serde(default)]
+    pub route_mode: String,
+    #[serde(default)]
+    pub route_dist_m: f64,
+    #[serde(default)]
+    pub route_run_m: f64,
+    #[serde(default)]
+    pub moved_m: f64,
+    #[serde(default)]
+    pub lat: Option<f64>,
+    #[serde(default)]
+    pub lon: Option<f64>,
+    #[serde(default)]
+    pub bearing: Option<f64>,
+    #[serde(default)]
+    pub target_km: Option<f64>,
+    #[serde(default)]
+    pub pace_state: Option<PaceProfileState>,
+    #[serde(default)]
+    pub sim_state: Option<SimDriverState>,
+    #[serde(default)]
+    pub updated_at: f64,
+}
+
+impl RunCheckpoint {
+    pub fn is_valid(&self) -> bool {
+        if !self.route_dist_m.is_finite()
+            || self.route_dist_m < 0.0
+            || !self.route_run_m.is_finite()
+            || self.route_run_m < 0.0
+            || !self.moved_m.is_finite()
+            || self.moved_m < 0.0
+        {
+            return false;
+        }
+        match (self.lat, self.lon) {
+            (Some(lat), Some(lon)) => {
+                lat.is_finite()
+                    && lon.is_finite()
+                    && (-90.0..=90.0).contains(&lat)
+                    && (-180.0..=180.0).contains(&lon)
+            }
+            (None, None) => true,
+            _ => false,
+        }
+    }
+}
+
+/// Atomic cross-restart run checkpoint persistence (~/.config/budao-lepao/run_checkpoint.json).
+pub struct RunProgressStore {
+    path: PathBuf,
+    lock: Mutex<()>,
+}
+
+impl Default for RunProgressStore {
+    fn default() -> Self {
+        Self::new(None)
+    }
+}
+
+impl RunProgressStore {
+    pub fn new(path: Option<PathBuf>) -> Self {
+        let resolved = path.unwrap_or_else(Self::resolve_default_path);
+        Self {
+            path: resolved,
+            lock: Mutex::new(()),
+        }
+    }
+
+    pub fn resolve_default_path() -> PathBuf {
+        if let Ok(env_path) = std::env::var("LEPAO_PROGRESS_PATH") {
+            let trimmed = env_path.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed);
+            }
+        }
+        default_config_dir().join("run_checkpoint.json")
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn save(&self, ckpt: &RunCheckpoint) -> Result<PathBuf, String> {
+        if !ckpt.is_valid() {
+            return Err("断点数据包含非法经纬度或负里程".to_string());
+        }
+        let mut normalized = ckpt.clone();
+        normalized.version = if normalized.version == 0 { 1 } else { normalized.version };
+        if !normalized.updated_at.is_finite() || normalized.updated_at <= 0.0 {
+            normalized.updated_at = now_unix_s();
+        }
+
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        write_json_atomic(&self.path, &normalized)?;
+        Ok(self.path.clone())
+    }
+
+    pub fn load(&self) -> Option<RunCheckpoint> {
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.path.is_file() {
+            return None;
+        }
+        let raw = fs::read_to_string(&self.path).ok()?;
+        let ckpt: RunCheckpoint = serde_json::from_str(raw.trim_start_matches('\u{feff}')).ok()?;
+        if !ckpt.is_valid() {
+            return None;
+        }
+        Some(ckpt)
+    }
+
+    pub fn clear(&self) -> bool {
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        if self.path.is_file() {
+            fs::remove_file(&self.path).is_ok()
+        } else {
+            false
+        }
+    }
+}
+
+// ---------- FavoritePlace, RoutePresetInfo, PresetStore ----------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FavoritePlace {
+    pub id: String,
+    pub name: String,
+    pub lat: f64,
+    pub lon: f64,
+    pub gcj_lat: f64,
+    pub gcj_lon: f64,
+    #[serde(default)]
+    pub address: String,
+    #[serde(default)]
+    pub note: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoutePresetInfo {
+    pub name: String,
+    pub path: String,
+    pub point_count: usize,
+    pub distance_m: f64,
+    pub mode: String,
+    #[serde(default)]
+    pub loop_type: String,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+/// Manages favorite spots (`favorites.json`) and saved route presets (`routes/*.json`).
+pub struct PresetStore {
+    base_dir: PathBuf,
+    favorites_path: PathBuf,
+    routes_dir: PathBuf,
+    lock: Mutex<()>,
+}
+
+impl Default for PresetStore {
+    fn default() -> Self {
+        Self::new(None)
+    }
+}
+
+impl PresetStore {
+    pub fn new(base_dir: Option<PathBuf>) -> Self {
+        let base = base_dir.unwrap_or_else(default_config_dir);
+        let favorites_path = base.join("favorites.json");
+        let routes_dir = base.join("routes");
+        Self {
+            base_dir: base,
+            favorites_path,
+            routes_dir,
+            lock: Mutex::new(()),
+        }
+    }
+
+    pub fn base_dir(&self) -> &Path {
+        &self.base_dir
+    }
+
+    pub fn routes_dir(&self) -> &Path {
+        &self.routes_dir
+    }
+
+    pub fn list_favorites(&self) -> Vec<FavoritePlace> {
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.read_favorites_unlocked()
+    }
+
+    fn read_favorites_unlocked(&self) -> Vec<FavoritePlace> {
+        if !self.favorites_path.is_file() {
+            return Vec::new();
+        }
+        let Ok(raw) = fs::read_to_string(&self.favorites_path) else {
+            return Vec::new();
+        };
+        let Ok(arr) = serde_json::from_str::<Vec<Value>>(raw.trim_start_matches('\u{feff}'))
+        else {
+            return Vec::new();
+        };
+
+        let mut out = Vec::new();
+        for item in arr {
+            let Some(obj) = item.as_object() else {
+                continue;
+            };
+            let (Some(lat), Some(lon)) = (
+                obj.get("lat").and_then(|v| v.as_f64()),
+                obj.get("lon").and_then(|v| v.as_f64()),
+            ) else {
+                continue;
+            };
+            if !LatLon::new(lat, lon).is_valid() {
+                continue;
+            }
+            let (glat_def, glon_def) = wgs84_to_gcj02(lat, lon);
+            let gcj_lat = obj
+                .get("gcjLat")
+                .or_else(|| obj.get("gcj_lat"))
+                .and_then(|v| v.as_f64())
+                .filter(|v| v.is_finite())
+                .unwrap_or(glat_def);
+            let gcj_lon = obj
+                .get("gcjLon")
+                .or_else(|| obj.get("gcj_lon"))
+                .and_then(|v| v.as_f64())
+                .filter(|v| v.is_finite())
+                .unwrap_or(glon_def);
+            out.push(FavoritePlace {
+                id: obj
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                name: obj
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                lat: round6(lat),
+                lon: round6(lon),
+                gcj_lat: round6(gcj_lat),
+                gcj_lon: round6(gcj_lon),
+                address: obj
+                    .get("address")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                note: obj
+                    .get("note")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+            });
+        }
+        out
+    }
+
+    pub fn add_favorite(
+        &self,
+        name: &str,
+        lat: f64,
+        lon: f64,
+        coord_system: CoordSystem,
+    ) -> Result<FavoritePlace, String> {
+        if !lat.is_finite() || !lon.is_finite() {
+            return Err("收藏坐标包含非法数值".to_string());
+        }
+        if lat > 60.0 && (-60.0..=60.0).contains(&lon) {
+            return Err("经纬度顺序可能填反（请先填纬度，后填经度）".to_string());
+        }
+        if !LatLon::new(lat, lon).is_valid() {
+            return Err("收藏坐标超出有效范围".to_string());
+        }
+
+        let (wlat, wlon) = convert_coord(lat, lon, coord_system, CoordSystem::Wgs84);
+        let (glat, glon) = wgs84_to_gcj02(wlat, wlon);
+        let clean_name = name.trim();
+        let final_name = if clean_name.is_empty() {
+            "未命名收藏".to_string()
+        } else {
+            clean_name.to_string()
+        };
+
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut items = self.read_favorites_unlocked();
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let id = format!("fav_{:x}_{}", now_unix_s() as u64, seq);
+
+        let entry = FavoritePlace {
+            id: id.clone(),
+            name: final_name.clone(),
+            lat: round6(wlat),
+            lon: round6(wlon),
+            gcj_lat: round6(glat),
+            gcj_lon: round6(glon),
+            address: String::new(),
+            note: String::new(),
+        };
+
+        if let Some(pos) = items.iter().position(|it| it.name == final_name) {
+            let mut updated = entry.clone();
+            updated.id = items[pos].id.clone();
+            items[pos] = updated.clone();
+            write_json_atomic(&self.favorites_path, &items)?;
+            return Ok(updated);
+        }
+
+        items.push(entry.clone());
+        write_json_atomic(&self.favorites_path, &items)?;
+        Ok(entry)
+    }
+
+    pub fn remove_favorite(&self, id_or_name: &str) -> Result<bool, String> {
+        let target = id_or_name.trim();
+        if target.is_empty() {
+            return Ok(false);
+        }
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let items = self.read_favorites_unlocked();
+        let prev_len = items.len();
+        let kept: Vec<FavoritePlace> = items
+            .into_iter()
+            .filter(|it| it.id != target && it.name != target)
+            .collect();
+        if kept.len() == prev_len {
+            return Ok(false);
+        }
+        write_json_atomic(&self.favorites_path, &kept)?;
+        Ok(true)
+    }
+
+    fn safe_route_stem(name: &str) -> String {
+        let cleaned: String = name
+            .trim()
+            .chars()
+            .map(|ch| {
+                if matches!(ch, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                    '_'
+                } else {
+                    ch
+                }
+            })
+            .collect();
+        let trimmed = cleaned.trim_matches(|c| c == ' ' || c == '.');
+        if trimmed.is_empty() {
+            "route".to_string()
+        } else {
+            trimmed.to_string()
+        }
+    }
+
+    pub fn save_route(
+        &self,
+        name: &str,
+        doc: &mut RouteDocument,
+        coord_system: CoordSystem,
+    ) -> Result<PathBuf, String> {
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        fs::create_dir_all(&self.routes_dir).map_err(|e| format!("创建预设目录失败: {e}"))?;
+        let stem = Self::safe_route_stem(name);
+        let target = self.routes_dir.join(format!("{stem}.json"));
+        doc.save_track_json(&target, coord_system, true, Some(name.trim()))?;
+        Ok(target)
+    }
+
+    pub fn load_route(&self, name_or_path: &str) -> Result<RouteDocument, String> {
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let p = Path::new(name_or_path);
+        if p.is_file() {
+            return RouteDocument::load_track_json(p);
+        }
+        let candidate = self
+            .routes_dir
+            .join(format!("{}.json", Self::safe_route_stem(name_or_path)));
+        if candidate.is_file() {
+            return RouteDocument::load_track_json(&candidate);
+        }
+        Err(format!("未找到预设路线：{name_or_path}"))
+    }
+
+    pub fn delete_route(&self, name_or_path: &str) -> Result<bool, String> {
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let p = PathBuf::from(name_or_path);
+        let target = if p.is_file() {
+            p
+        } else {
+            self.routes_dir
+                .join(format!("{}.json", Self::safe_route_stem(name_or_path)))
+        };
+        if target.is_file() {
+            fs::remove_file(&target).map_err(|e| format!("删除预设路线失败: {e}"))?;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    pub fn list_routes(&self) -> Vec<RoutePresetInfo> {
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.routes_dir.is_dir() {
+            return Vec::new();
+        }
+        let Ok(entries) = fs::read_dir(&self.routes_dir) else {
+            return Vec::new();
+        };
+        let mut paths: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("json") && p.is_file())
+            .collect();
+        paths.sort();
+
+        let mut out = Vec::new();
+        for p in paths {
+            let Ok(raw) = fs::read_to_string(&p) else {
+                continue;
+            };
+            let Ok(doc) = RouteDocument::load_track_json(&p) else {
+                continue;
+            };
+            let val = serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')).ok();
+            let stem = p
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("route")
+                .to_string();
+            let display_name = val
+                .as_ref()
+                .and_then(|v| v.get("editor"))
+                .and_then(|e| e.get("name"))
+                .and_then(|s| s.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .unwrap_or(stem);
+
+            let layers = doc.preview_layers(false);
+            let distance_m = (layers.resolved_length_m * 10.0).round() / 10.0;
+            let updated_at = fs::metadata(&p)
+                .and_then(|m| m.modified())
+                .ok()
+                .map(|t| {
+                    let dt: chrono::DateTime<chrono::Local> = t.into();
+                    dt.format("%Y-%m-%d %H:%M").to_string()
+                })
+                .unwrap_or_default();
+
+            out.push(RoutePresetInfo {
+                name: display_name,
+                path: p.to_string_lossy().to_string(),
+                point_count: doc.waypoints.len(),
+                distance_m,
+                mode: doc.mode.as_str().to_string(),
+                loop_type: doc.loop_type.as_str().to_string(),
+                updated_at,
+            });
+        }
+        out
+    }
+}
+
+// ---------- PlaceResult & 3-tier Place Search ----------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaceResult {
+    pub name: String,
+    pub address: String,
+    pub lat: f64,
+    pub lon: f64,
+    pub gcj_lat: f64,
+    pub gcj_lon: f64,
+    pub source: String,
+}
+
+fn make_place_result(
+    name: impl Into<String>,
+    address: impl Into<String>,
+    lat: f64,
+    lon: f64,
+    gcj_override: Option<(f64, f64)>,
+    source: impl Into<String>,
+) -> PlaceResult {
+    let (glat, glon) = gcj_override.unwrap_or_else(|| wgs84_to_gcj02(lat, lon));
+    PlaceResult {
+        name: name.into(),
+        address: address.into(),
+        lat: round6(lat),
+        lon: round6(lon),
+        gcj_lat: round6(glat),
+        gcj_lon: round6(glon),
+        source: source.into(),
+    }
+}
+
+fn parse_direct_lat_lon(query: &str) -> Option<(f64, f64)> {
+    let normalized = query.trim().replace('，', ",");
+    let parts: Vec<&str> = if normalized.contains(',') {
+        normalized.split(',').map(str::trim).collect()
+    } else {
+        normalized.split_whitespace().collect()
+    };
+    if parts.len() != 2 {
+        return None;
+    }
+    let lat = parts[0].parse::<f64>().ok()?;
+    let lon = parts[1].parse::<f64>().ok()?;
+    if !lat.is_finite() || !lon.is_finite() {
+        return None;
+    }
+    if lat > 60.0 && (-60.0..=60.0).contains(&lon) {
+        return None;
+    }
+    if (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon) {
+        Some((lat, lon))
+    } else {
+        None
+    }
+}
+
+fn http_client() -> &'static reqwest::Client {
+    HTTP_CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(SEARCH_TIMEOUT_S))
+            .timeout(Duration::from_secs(SEARCH_TIMEOUT_S))
+            .user_agent("LepaoConsole/3.0 (campus-running-tool)")
+            .build()
+            .unwrap_or_else(|_| {
+                reqwest::Client::builder()
+                    .no_proxy()
+                    .connect_timeout(Duration::from_secs(SEARCH_TIMEOUT_S))
+                    .timeout(Duration::from_secs(SEARCH_TIMEOUT_S))
+                    .user_agent("LepaoConsole/3.0 (campus-running-tool)")
+                    .build()
+                    .expect("reqwest client build")
+            })
+    })
+}
+
+fn run_http_future<F, T>(fut: F) -> Result<T, String>
+where
+    F: std::future::Future<Output = Result<T, String>> + Send + 'static,
+    T: Send + 'static,
+{
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| format!("tokio runtime init failed: {e}"))?;
+        rt.block_on(fut)
+    })
+    .join()
+    .map_err(|_| "http worker thread panicked".to_string())?
+}
+
+fn query_amap_places(query: &str, amap_key: &str, limit: usize) -> Vec<PlaceResult> {
+    let q = query.to_string();
+    let key = amap_key.to_string();
+    let client = http_client().clone();
+    let res = run_http_future(async move {
+        let resp = client
+            .get("https://restapi.amap.com/v3/place/text")
+            .query(&[
+                ("key", key.as_str()),
+                ("keywords", q.as_str()),
+                ("offset", &limit.to_string()),
+                ("page", "1"),
+                ("extensions", "base"),
+            ])
+            .timeout(Duration::from_secs(SEARCH_TIMEOUT_S))
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+        Ok(val)
+    });
+
+    let Ok(data) = res else {
+        return Vec::new();
+    };
+    if data.get("status").and_then(|v| v.as_str()) == Some("0") {
+        return Vec::new();
+    }
+    let Some(pois) = data.get("pois").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+
+    let mut out = Vec::new();
+    for poi in pois {
+        let Some(loc) = poi.get("location").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some((glon_s, glat_s)) = loc.split_once(',') else {
+            continue;
+        };
+        let (Ok(glon), Ok(glat)) = (glon_s.trim().parse::<f64>(), glat_s.trim().parse::<f64>())
+        else {
+            continue;
+        };
+        if !LatLon::new(glat, glon).is_valid() {
+            continue;
+        }
+        let (wlat, wlon) = gcj02_to_wgs84(glat, glon);
+        let addr = poi
+            .get("address")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| {
+                ["pname", "cityname", "adname"]
+                    .iter()
+                    .filter_map(|k| poi.get(*k).and_then(|v| v.as_str()))
+                    .collect::<String>()
+            });
+        let name = poi
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or(query)
+            .to_string();
+        out.push(make_place_result(
+            name,
+            addr,
+            wlat,
+            wlon,
+            Some((glat, glon)),
+            "amap",
+        ));
+    }
+    out
+}
+
+fn query_nominatim_places(query: &str, limit: usize) -> Vec<PlaceResult> {
+    let q = query.to_string();
+    let client = http_client().clone();
+    let res = run_http_future(async move {
+        let resp = client
+            .get("https://nominatim.openstreetmap.org/search")
+            .query(&[
+                ("q", q.as_str()),
+                ("format", "json"),
+                ("limit", &limit.to_string()),
+                ("accept-language", "zh-CN"),
+            ])
+            .timeout(Duration::from_secs(SEARCH_TIMEOUT_S))
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+        Ok(val)
+    });
+
+    let Ok(Value::Array(items)) = res else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in items {
+        let lat = item
+            .get("lat")
+            .and_then(|v| v.as_str().and_then(|s| s.parse::<f64>().ok()).or_else(|| v.as_f64()));
+        let lon = item
+            .get("lon")
+            .and_then(|v| v.as_str().and_then(|s| s.parse::<f64>().ok()).or_else(|| v.as_f64()));
+        let (Some(lat), Some(lon)) = (lat, lon) else {
+            continue;
+        };
+        if !LatLon::new(lat, lon).is_valid() {
+            continue;
+        }
+        let disp = item
+            .get("display_name")
+            .and_then(|v| v.as_str())
+            .unwrap_or(query)
+            .to_string();
+        let short = item
+            .get("name")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| {
+                disp.split(',')
+                    .next()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(query)
+                    .to_string()
+            });
+        out.push(make_place_result(short, disp, lat, lon, None, "nominatim"));
+    }
+    out
+}
+
+fn push_unique_place(
+    results: &mut Vec<PlaceResult>,
+    seen: &mut HashSet<(i64, i64, String)>,
+    limit: usize,
+    rec: PlaceResult,
+) {
+    if results.len() >= limit {
+        return;
+    }
+    let key = (
+        (rec.lat * 1e5).round() as i64,
+        (rec.lon * 1e5).round() as i64,
+        rec.name.clone(),
+    );
+    if seen.insert(key) {
+        results.push(rec);
+    }
+}
+
+/// Three-tier place search:
+/// 1) Direct `lat, lon` parsing + instant offline match on campus landmarks & favorites;
+/// 2) Amap Place Text API when `amap_key` is non-empty (falling through to Nominatim on empty/error);
+/// 3) OSM Nominatim fallback.
+pub fn search_place(
+    query: &str,
+    amap_key: &str,
+    campus_landmarks: &[Landmark],
+    favorites: &[FavoritePlace],
+    include_online: bool,
+) -> Vec<PlaceResult> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let limit = 8usize;
+    let q_low = q.to_lowercase();
+    let tokens: Vec<&str> = q_low.split_whitespace().collect();
+    let matches = |hay: &str| -> bool {
+        let low = hay.to_lowercase();
+        low.contains(&q_low) || (tokens.len() > 1 && tokens.iter().all(|t| low.contains(t)))
+    };
+
+    let mut results = Vec::new();
+    let mut seen: HashSet<(i64, i64, String)> = HashSet::new();
+
+    // 1a. Direct "lat, lon" parsing
+    if let Some((lat, lon)) = parse_direct_lat_lon(q) {
+        push_unique_place(
+            &mut results,
+            &mut seen,
+            limit,
+            make_place_result(
+                format!("{lat:.6}, {lon:.6}"),
+                "直接坐标定位 (WGS-84)",
+                lat,
+                lon,
+                None,
+                "coords",
+            ),
+        );
+    }
+
+    // 1b. Instant offline campus landmarks
+    for lm in campus_landmarks {
+        let blob = format!("{} {} {} {}", lm.name, lm.category, lm.note, lm.id);
+        if matches(&blob) {
+            let addr = if lm.note.is_empty() {
+                "校园地标".to_string()
+            } else {
+                lm.note.clone()
+            };
+            push_unique_place(
+                &mut results,
+                &mut seen,
+                limit,
+                make_place_result(
+                    lm.name.clone(),
+                    addr,
+                    lm.lat,
+                    lm.lon,
+                    Some((lm.gcj_lat, lm.gcj_lon)),
+                    "landmark",
+                ),
+            );
+        }
+    }
+
+    // 1c. Instant offline user favorites
+    for fav in favorites {
+        let blob = format!("{} {} {} {}", fav.name, fav.address, fav.note, fav.id);
+        if matches(&blob) {
+            let addr = if !fav.address.is_empty() {
+                fav.address.clone()
+            } else if !fav.note.is_empty() {
+                fav.note.clone()
+            } else {
+                "我的收藏".to_string()
+            };
+            push_unique_place(
+                &mut results,
+                &mut seen,
+                limit,
+                make_place_result(
+                    fav.name.clone(),
+                    addr,
+                    fav.lat,
+                    fav.lon,
+                    Some((fav.gcj_lat, fav.gcj_lon)),
+                    "favorite",
+                ),
+            );
+        }
+    }
+
+    if results.len() >= limit || !include_online {
+        return results;
+    }
+
+    // 2. Amap Place Text API (falls through on empty/error)
+    let key_trimmed = amap_key.trim();
+    if !key_trimmed.is_empty() {
+        let before = results.len();
+        for rec in query_amap_places(q, key_trimmed, limit) {
+            push_unique_place(&mut results, &mut seen, limit, rec);
+        }
+        if results.len() > before || results.len() >= limit {
+            return results;
+        }
+    }
+
+    // 3. OSM Nominatim fallback
+    for rec in query_nominatim_places(q, limit) {
+        push_unique_place(&mut results, &mut seen, limit, rec);
+    }
+
+    results
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::campus::builtin_beijing_default_profile;
+    use crate::pace_profile::HumanPaceProfile;
+    use crate::routes::{LoopType, RouteMode};
+    use crate::sim::SimRunDriver;
+
+    fn temp_test_dir(tag: &str) -> PathBuf {
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "budao_rs_storage_{tag}_{}_{}",
+            std::process::id(),
+            seq
+        ));
+        let _ = fs::create_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn test_ui_prefs_atomic_save_and_load_roundtrip() {
+        let dir = temp_test_dir("uiprefs");
+        let path = dir.join("console_ui.json");
+
+        let prefs = UiPrefs {
+            accent: "celadon".to_string(),
+            mode: "light".to_string(),
+            tile_layer: "amap_vec".to_string(),
+            show_road_overlay: false,
+            follow_runner: true,
+            amap_key: "test-amap-key".to_string(),
+            pace_config: PaceConfig {
+                min_pace_min: 5.0,
+                max_pace_min: 6.5,
+                seed: Some(42),
+                ..PaceConfig::default()
+            },
+            campus_file: Some("custom.campus.json".to_string()),
+        };
+        prefs.save_to(&path).expect("save UiPrefs");
+        assert!(path.is_file());
+
+        let loaded = UiPrefs::load_from(&path);
+        assert_eq!(loaded, prefs);
+
+        // Missing file returns sensible defaults
+        let defaults = UiPrefs::load_from(&dir.join("nonexistent.json"));
+        assert_eq!(defaults.accent, "fog-blue");
+        assert_eq!(defaults.mode, "dark");
+        assert_eq!(defaults.tile_layer, "amap_dark");
+        assert!(defaults.show_road_overlay);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_run_progress_store_atomic_save_load_clear_and_validation() {
+        let dir = temp_test_dir("ckpt");
+        let ckpt_path = dir.join("run_checkpoint.json");
+        let store = RunProgressStore::new(Some(ckpt_path.clone()));
+
+        let pace = HumanPaceProfile::new(
+            PaceConfig {
+                seed: Some(77),
+                ..PaceConfig::default()
+            },
+            2050.0,
+        );
+        let sim = SimRunDriver::new(2.05, 2, 5.0, 39.904200, 116.407400);
+        let ckpt = RunCheckpoint {
+            version: 1,
+            route_sig: "deadbeef12345678".to_string(),
+            route_mode: "polyline".to_string(),
+            route_dist_m: 412.5,
+            route_run_m: 812.5,
+            moved_m: 820.0,
+            lat: Some(39.9046),
+            lon: Some(116.4078),
+            bearing: Some(45.0),
+            target_km: Some(2.05),
+            pace_state: Some(pace.export_state()),
+            sim_state: Some(sim.export_state()),
+            updated_at: 1_700_000_000.0,
+        };
+
+        store.save(&ckpt).expect("save checkpoint");
+        assert!(ckpt_path.is_file());
+        // No leftover .tmp files in dir
+        let has_tmp = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().contains(".tmp."));
+        assert!(!has_tmp);
+
+        let loaded = store.load().expect("load checkpoint");
+        assert_eq!(loaded.version, ckpt.version);
+        assert_eq!(loaded.route_sig, ckpt.route_sig);
+        assert_eq!(loaded.route_mode, ckpt.route_mode);
+        assert!((loaded.route_dist_m - ckpt.route_dist_m).abs() < 1e-12);
+        assert!((loaded.route_run_m - ckpt.route_run_m).abs() < 1e-12);
+        assert!((loaded.moved_m - ckpt.moved_m).abs() < 1e-12);
+        assert_eq!(loaded.lat, ckpt.lat);
+        assert_eq!(loaded.lon, ckpt.lon);
+        assert_eq!(loaded.bearing, ckpt.bearing);
+        assert_eq!(loaded.target_km, ckpt.target_km);
+        let lp = loaded.pace_state.as_ref().unwrap();
+        let cp = ckpt.pace_state.as_ref().unwrap();
+        assert!((lp.session_base_pace_s - cp.session_base_pace_s).abs() < 1e-12);
+        assert_eq!(lp.macro_segments.len(), cp.macro_segments.len());
+        let ls = loaded.sim_state.as_ref().unwrap();
+        let cs = ckpt.sim_state.as_ref().unwrap();
+        assert_eq!(ls.checkpoints.len(), cs.checkpoints.len());
+        assert!((ls.speed_multiplier - cs.speed_multiplier).abs() < 1e-12);
+
+        // Reject invalid negative distance
+        let mut bad = ckpt.clone();
+        bad.route_run_m = -10.0;
+        assert!(store.save(&bad).is_err());
+
+        // Clear removes file
+        assert!(store.clear());
+        assert!(!ckpt_path.is_file());
+        assert!(store.load().is_none());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_preset_store_favorites_and_routes_crud() {
+        let dir = temp_test_dir("presets");
+        let store = PresetStore::new(Some(dir.clone()));
+
+        let fav = store
+            .add_favorite("北京示例公园", 39.904200, 116.407400, CoordSystem::Wgs84)
+            .expect("add favorite");
+        assert_eq!(fav.name, "北京示例公园");
+        assert!((fav.gcj_lat - 39.904200).abs() > 0.0005);
+
+        let favs = store.list_favorites();
+        assert_eq!(favs.len(), 1);
+
+        let mut doc = RouteDocument::new(
+            vec![
+                LatLon::new(39.904200, 116.407400),
+                LatLon::new(39.904900, 116.407400),
+                LatLon::new(39.904900, 116.408300),
+            ],
+            RouteMode::Polyline,
+            LoopType::Closed,
+            false,
+            false,
+        );
+        let saved_path = store
+            .save_route("晨跑环线", &mut doc, CoordSystem::Gcj02)
+            .expect("save preset route");
+        assert!(saved_path.is_file());
+
+        let list = store.list_routes();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].name, "晨跑环线");
+        assert_eq!(list[0].point_count, 3);
+        assert!(list[0].distance_m > 100.0);
+
+        let reloaded = store.load_route("晨跑环线").expect("load preset route");
+        assert_eq!(reloaded.waypoints.len(), 3);
+
+        assert!(store.delete_route("晨跑环线").unwrap());
+        assert!(store.list_routes().is_empty());
+        assert!(store.remove_favorite(&fav.id).unwrap());
+        assert!(store.list_favorites().is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_search_place_offline_landmarks_favorites_and_direct_coords() {
+        let campus = builtin_beijing_default_profile();
+        let favs = vec![FavoritePlace {
+            id: "f1".to_string(),
+            name: "北门打卡点".to_string(),
+            lat: 39.9060,
+            lon: 116.4080,
+            gcj_lat: 39.9074,
+            gcj_lon: 116.4142,
+            address: "北京城区北侧".to_string(),
+            note: "自定义".to_string(),
+        }];
+
+        // Direct "lat, lon" parsing
+        let coord_hits = search_place("39.904200, 116.407400", "", &campus.landmarks, &favs, false);
+        assert_eq!(coord_hits.len(), 1);
+        assert_eq!(coord_hits[0].source, "coords");
+        assert!((coord_hits[0].lat - 39.904200).abs() < 1e-6);
+
+        // Campus landmark match
+        let lm_hits = search_place("奥林匹克", "", &campus.landmarks, &favs, false);
+        assert!(!lm_hits.is_empty());
+        assert_eq!(lm_hits[0].source, "landmark");
+
+        // Favorite match
+        let fav_hits = search_place("北门打卡", "", &campus.landmarks, &favs, false);
+        assert_eq!(fav_hits.len(), 1);
+        assert_eq!(fav_hits[0].source, "favorite");
+    }
+}
