@@ -4,7 +4,7 @@ use crate::campus::{DEFAULT_START_LAT, DEFAULT_START_LON};
 use crate::geo::{
     bearing_deg, haversine_m, offset_meters, speed_to_pace_str, LatLon, MAX_SPEED_MS, MIN_SPEED_MS,
 };
-use crate::mumu::{MumuClient, StepFeeder};
+use crate::mumu::{spm_to_shake_rate, MumuClient, StepFeeder};
 use crate::pace_profile::{HumanPaceProfile, PaceConfig, PaceHistoryPoint, PaceSample};
 use crate::routes::ActiveRoute;
 use crate::sim::SimDriverState;
@@ -275,9 +275,10 @@ impl MotionEngine {
         if self.client.is_none() && self.feeder.is_none() {
             return;
         }
+        let shake_rate = spm_to_shake_rate(cadence_spm);
         if self.feeder.is_none() {
             if let Some(ref client) = self.client {
-                self.feeder = Some(StepFeeder::new(client.clone(), cadence_spm));
+                self.feeder = Some(StepFeeder::new(client.clone(), shake_rate));
             }
         }
         if let Some(ref feeder) = self.feeder {
@@ -285,7 +286,7 @@ impl MotionEngine {
                 feeder.start();
                 self.feeder_started = true;
             }
-            feeder.set_cadence(cadence_spm);
+            feeder.set_cadence(shake_rate);
             feeder.resume();
             self.feeder_paused = false;
         }

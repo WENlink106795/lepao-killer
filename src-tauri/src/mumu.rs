@@ -20,6 +20,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub const DEFAULT_GATEWAY_PORT: u16 = 24576;
 pub const MIN_CADENCE_SPM: f64 = 45.0;
 pub const MAX_CADENCE_SPM: f64 = 84.0;
+pub const SHAKE_PER_HUMAN_STEP_RATIO: f64 = 0.45;
 pub const MIN_SHAKE_INTERVAL_S: f64 = 0.70;
 pub const DEFAULT_START_LAT: f64 = 39.904200;
 
@@ -925,10 +926,12 @@ impl StepFeeder {
             .spawn(move || {
                 let mut rng = rand::thread_rng();
                 let mut next_at = Instant::now();
+                let mut ar_jitter: f64 = 0.0;
                 while !stop_flag.load(Ordering::SeqCst) {
                     if !active.load(Ordering::SeqCst) {
                         thread::sleep(Duration::from_millis(50));
                         next_at = Instant::now();
+                        ar_jitter = 0.0;
                         continue;
                     }
                     if client.shake().is_ok() {
@@ -936,7 +939,10 @@ impl StepFeeder {
                     }
                     let spm = *cadence_spm.lock().unwrap_or_else(|e| e.into_inner());
                     let base_iv = (60.0 / spm.max(1.0)).max(MIN_SHAKE_INTERVAL_S);
-                    let jitter = 1.0 + rng.gen_range(-0.02..=0.02);
+                    // AR(1) mean-reverting stride interval jitter (positive lag-1 autocorrelation like human gait)
+                    ar_jitter = (0.65 * ar_jitter + 0.35 * rng.gen_range(-0.035..=0.035))
+                        .clamp(-0.04, 0.04);
+                    let jitter = 1.0 + ar_jitter;
                     let iv = Duration::from_secs_f64(base_iv * jitter);
                     next_at += iv;
                     let now = Instant::now();
@@ -1007,8 +1013,17 @@ pub fn clamp_cadence(spm: f64) -> f64 {
     spm.clamp(MIN_CADENCE_SPM, MAX_CADENCE_SPM)
 }
 
+/// Convert two-foot human cadence (e.g. `170..185 spm`) into MuMu `shake` cycles/min (`~2 steps` per shake cycle).
+#[inline]
+pub fn spm_to_shake_rate(human_spm: f64) -> f64 {
+    if !human_spm.is_finite() {
+        return 78.0;
+    }
+    clamp_cadence(human_spm * SHAKE_PER_HUMAN_STEP_RATIO)
+}
+
 pub fn cadence_for_speed(speed_kmh: f64) -> f64 {
-    clamp_cadence(128.0 + speed_kmh * 5.0)
+    spm_to_shake_rate(128.0 + speed_kmh * 5.0)
 }
 
 #[cfg(test)]
@@ -1128,6 +1143,13 @@ mod tests {
         feeder.set_cadence(76.0);
         assert_eq!(feeder.cadence(), 76.0);
         assert!(!feeder.is_active());
+
+        // Verify 6'40"/km (9.0 km/h -> 173 spm) vs 5'20"/km (11.25 km/h -> 184.25 spm) produce distinct un-pinned shake rates
+        let slow_shake = spm_to_shake_rate(173.0);
+        let fast_shake = spm_to_shake_rate(184.25);
+        assert!(slow_shake > MIN_CADENCE_SPM && slow_shake < MAX_CADENCE_SPM);
+        assert!(fast_shake > slow_shake && fast_shake < MAX_CADENCE_SPM);
+        assert!((fast_shake - slow_shake) > 4.5);
 
         feeder.start();
         assert!(feeder.is_active());

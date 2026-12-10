@@ -43,7 +43,7 @@
 
 ### 方式一：直接下载便携版（推荐，无需环境）
 
-1. 前往 [Releases](https://github.com/WENlink106795/lepao-killer/releases) 下载最新 `lepao-killer-v1.2.0-win64-portable.zip`。
+1. 前往 [Releases](https://github.com/WENlink106795/lepao-killer/releases) 下载最新 `lepao-killer-v1.2.1-win64-portable.zip`。
 2. 解压至任意目录，双击 **`LepaoKiller.exe`** 启动（Windows 10 / 11 64 位自带 WebView2 运行时）。
 3. 首次打开可在引导卡片点击 **`自动定位 (GPS)`** 飞移到当前位置，或直接开启顶栏 **`仿真模式`** 体验完整地图规划、路网吸附、随机配速与断点续跑。
 4. 详细图文步骤与 `.campus.json` 校区档案导入说明见 [`使用教程.md`](使用教程.md)。
