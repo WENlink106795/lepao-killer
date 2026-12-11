@@ -4,6 +4,7 @@ import {
   Activity,
   Copy,
   FlaskConical,
+  HelpCircle,
   Minus,
   Moon,
   Palette,
@@ -44,6 +45,7 @@ interface TitleBarProps {
   onChangeAccent: (accent: AccentId) => void;
   onToggleColorMode: () => void;
   onReconnect: () => void;
+  onOpenGuide: () => void;
 }
 
 export function TitleBar({
@@ -58,6 +60,7 @@ export function TitleBar({
   onChangeAccent,
   onToggleColorMode,
   onReconnect,
+  onOpenGuide,
 }: TitleBarProps) {
   const [maximized, setMaximized] = useState(false);
   const [accentOpen, setAccentOpen] = useState(false);
@@ -144,7 +147,11 @@ export function TitleBar({
       </div>
 
       <div className="titlebar-actions">
-        <span className={`status-pill ${statusTone}`} title={mumu.message}>
+        <span
+          className={`status-pill ${statusTone}`}
+          data-tip-title="模拟器连接状态"
+          data-tip={`${mumu.message}\n提示：若已开启 MuMu12 但未连接，点击右侧「重连」即可自动发现 ADB 端口。`}
+        >
           <span className="pill-dot" />
           {statusText}
         </span>
@@ -153,10 +160,23 @@ export function TitleBar({
           type="button"
           className={`status-pill is-clickable ${simMode ? 'is-accent' : ''}`}
           onClick={onToggleSimMode}
-          title="切换无 MuMu 仿真演练模式"
+          data-tip-title="离线仿真演练模式"
+          data-tip="无需安装或启动 MuMu 模拟器，即可在本地以 1x / 5x / 10x 倍速演练路线规划、拟人配速波动、虚拟打卡与弹窗急停断点续跑。"
         >
           <FlaskConical size={12} />
           仿真模式
+        </button>
+
+        <button
+          type="button"
+          className="status-pill is-clickable"
+          onClick={onOpenGuide}
+          data-tip-title="操作指南与快捷提示"
+          data-tip="查看 30 秒四步上手引导、地图鼠标手势、全局快捷键与防闪退说明；也可在此开关「悬浮注释时自动隐藏鼠标指针」。"
+          data-tip-kbd="F1"
+        >
+          <HelpCircle size={12} />
+          操作提示
         </button>
 
         <div className="accent-picker-wrap" ref={popoverRef}>
@@ -164,7 +184,8 @@ export function TitleBar({
             type="button"
             className="accent-trigger"
             onClick={() => setAccentOpen((v) => !v)}
-            title="切换 Sotto 主题强调色"
+            data-tip-title="Sotto 8 色主题强调色"
+            data-tip="切换界面按钮、路线高亮与配速曲线的主题强调色（自动持久化保存在本地）。"
           >
             <span className="accent-swatch-dot" />
             <Palette size={12} />
@@ -196,7 +217,8 @@ export function TitleBar({
           type="button"
           className="icon-btn"
           onClick={onToggleColorMode}
-          title={colorMode === 'dark' ? '切换浅色外观' : '切换深色外观'}
+          data-tip-title={colorMode === 'dark' ? '切换为浅色外观' : '切换为深色外观'}
+          data-tip="一键切换 Sotto Fluent 深色夜跑护眼主题与明亮日间主题。"
           aria-label="切换深浅主题"
         >
           {colorMode === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
@@ -207,7 +229,8 @@ export function TitleBar({
           className="btn btn-secondary btn-xs"
           onClick={onReconnect}
           disabled={reconnecting}
-          title="重新发现并连接 MuMu12 Android 12 实例"
+          data-tip-title="重连 MuMu12 模拟器"
+          data-tip="自动扫描本机已启动的 MuMu12 (Android 12) 实例并重新建立 ADB 与虚拟定位网关连接。"
         >
           <RefreshCw size={12} className={reconnecting ? 'spin' : ''} />
           重连

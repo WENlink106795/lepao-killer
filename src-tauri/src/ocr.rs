@@ -571,8 +571,9 @@ fn parse_cp_progress_token(cleaned: &str) -> Option<(u32, Option<u32>)> {
     None
 }
 
-/// Parses recognized OCR text lines into a structured `RunScreenState`.
-pub fn parse_run_lines(lines: &[String]) -> RunScreenState {
+/// Parses recognized OCR text lines into a structured `RunScreenState` (metrics + face verify;
+/// `paused` is intentionally left `false` unless `parse_run_regions` inspects `CROP_CONTROLS`).
+fn parse_metrics_lines(lines: &[String]) -> RunScreenState {
     let mut state = RunScreenState {
         raw_lines: lines.to_vec(),
         source: "lines".to_string(),
@@ -656,8 +657,35 @@ pub fn parse_run_lines(lines: &[String]) -> RunScreenState {
 
     let joined = lines.join(" ");
     state.face_verify = is_face_verify_text(&joined);
-    state.paused = is_pause_controls_text(&joined);
+    state
+}
 
+/// Parses recognized OCR text lines into a structured `RunScreenState`.
+pub fn parse_run_lines(lines: &[String]) -> RunScreenState {
+    let mut state = parse_metrics_lines(lines);
+    let joined = lines.join(" ");
+    state.paused = is_pause_controls_text(&joined);
+    state
+}
+
+/// Parses region-isolated OCR text lines so `is_pause_controls_text` ONLY inspects `CROP_CONTROLS`.
+pub fn parse_run_regions(
+    stats_lines: &[String],
+    point_lines: &[String],
+    dialog_lines: &[String],
+    ctrl_lines: &[String],
+) -> RunScreenState {
+    let mut metrics_lines =
+        Vec::with_capacity(stats_lines.len() + point_lines.len() + dialog_lines.len());
+    metrics_lines.extend_from_slice(dialog_lines);
+    metrics_lines.extend_from_slice(stats_lines);
+    metrics_lines.extend_from_slice(point_lines);
+
+    let mut state = parse_metrics_lines(&metrics_lines);
+    state.paused = !ctrl_lines.is_empty() && is_pause_controls_text(&ctrl_lines.join(" "));
+    if !ctrl_lines.is_empty() {
+        state.raw_lines.extend_from_slice(ctrl_lines);
+    }
     state
 }
 
@@ -767,40 +795,43 @@ pub fn analyze_screenshot_png(png_bytes: &[u8]) -> Result<RunScreenState, String
     let pause_red = has_pause_red_button(&img);
     let green_checks = count_green_checkmarks(&img);
 
-    let mut all_lines: Vec<String> = Vec::new();
+    let mut dialog_lines: Vec<String> = Vec::new();
+    let mut stats_lines: Vec<String> = Vec::new();
+    let mut point_lines: Vec<String> = Vec::new();
+    let mut ctrl_lines: Vec<String> = Vec::new();
     let mut ocr_ok = false;
 
     if dimmed_dialog {
         let dialog_crop = crop_rgba(&img, CROP_DIALOG);
         if let Ok(lines) = recognize_image_winrt(&dialog_crop) {
             ocr_ok = true;
-            all_lines.extend(lines);
+            dialog_lines.extend(lines);
         }
     }
 
     let stats_crop = crop_rgba(&img, CROP_STATS);
     if let Ok(lines) = recognize_image_winrt(&stats_crop) {
         ocr_ok = true;
-        all_lines.extend(lines);
+        stats_lines.extend(lines);
     }
 
     let point_crop = crop_rgba(&img, CROP_POINT);
     if let Ok(lines) = recognize_image_winrt(&point_crop) {
         ocr_ok = true;
-        all_lines.extend(lines);
+        point_lines.extend(lines);
     }
 
     if pause_red {
         let ctrl_crop = crop_rgba(&img, CROP_CONTROLS);
         if let Ok(lines) = recognize_image_winrt(&ctrl_crop) {
             ocr_ok = true;
-            all_lines.extend(lines);
+            ctrl_lines.extend(lines);
         }
     }
 
     // Fallback: if stats couldn't be read and visual content exists, check dialog region for face verify
     let mut state = if ocr_ok {
-        let mut s = parse_run_lines(&all_lines);
+        let mut s = parse_run_regions(&stats_lines, &point_lines, &dialog_lines, &ctrl_lines);
         if s.distance_km.is_none() && s.elapsed_s.is_none() && !dimmed_dialog && has_visual_content(&img) {
             let dialog_crop = crop_rgba(&img, CROP_DIALOG);
             if let Ok(d_lines) = recognize_image_winrt(&dialog_crop) {
@@ -820,15 +851,9 @@ pub fn analyze_screenshot_png(png_bytes: &[u8]) -> Result<RunScreenState, String
         }
     };
 
-    if pause_red && !ocr_ok {
-        state.paused = true;
-    } else if pause_red && !state.paused {
-        // Only mark paused if controls text confirms or OCR wasn't available;
-        // if controls OCR succeeded without pause text, respect text check.
-        let ctrl_text = all_lines.join(" ");
-        if ctrl_text.trim().is_empty() {
-            state.paused = true;
-        }
+    // Never mark paused purely from red pixels when WinRT OCR produced no controls text.
+    if ctrl_lines.is_empty() {
+        state.paused = false;
     }
 
     if state.cp_done.is_none() && green_checks > 0 {
@@ -948,7 +973,7 @@ mod tests {
     }
 
     #[test]
-    fn analyze_screenshot_png_gracefully_handles_synthetic_png() {
+    fn analyze_screenshot_png_never_triggers_pause_from_red_pixels_without_controls_ocr() {
         let mut paused = RgbaImage::from_pixel(540, 960, Rgba([245, 245, 245, 255]));
         fill_rect(&mut paused, 290, 860, 510, 940, Rgba([235, 75, 75, 255]));
         fill_rect(&mut paused, 40, 700, 56, 716, Rgba([20, 180, 100, 255]));
@@ -959,8 +984,33 @@ mod tests {
             .unwrap();
 
         let state = analyze_screenshot_png(&png_bytes).expect("analyze_screenshot_png should succeed");
-        assert!(state.paused);
+        // Without OCR text in CROP_CONTROLS ("继续"/"结束"), red pixels alone must NOT pause!
+        assert!(!state.paused);
         assert_eq!(state.cp_done, Some(1));
         assert!(!state.face_verify);
+    }
+
+    #[test]
+    fn parse_run_regions_isolates_pause_detection_to_controls_crop_only() {
+        let stats = vec![
+            "2.00公里".to_string(),
+            "00:10:00".to_string(),
+            "跑步结束后可查看详情".to_string(),
+        ];
+        let point = vec!["已打卡 1/2".to_string()];
+        let dialog = vec!["点击继续验证".to_string()];
+
+        // Even though stats & dialog contain "结束"/"继续", CROP_CONTROLS is empty/active-running -> NOT paused!
+        let st_running = parse_run_regions(&stats, &point, &dialog, &["长按暂停".to_string()]);
+        assert!(!st_running.paused);
+        assert_eq!(st_running.distance_km, Some(2.0));
+        assert_eq!(st_running.cp_done, Some(1));
+
+        let st_no_ctrl = parse_run_regions(&stats, &point, &dialog, &[]);
+        assert!(!st_no_ctrl.paused);
+
+        // Only when CROP_CONTROLS itself has pause buttons ("继续 结束") does paused become true.
+        let st_paused = parse_run_regions(&stats, &point, &dialog, &["继续".to_string(), "结束".to_string()]);
+        assert!(st_paused.paused);
     }
 }

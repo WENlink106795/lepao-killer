@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api';
+import {
+  ContextualPromptModal,
+  GuideModal,
+  type ContextualPromptKind,
+} from './components/GuideModal';
+import { HoverTipOverlay } from './components/HoverTipOverlay';
 import { LeftRail } from './components/LeftRail';
 import { MapWorkbench } from './components/MapWorkbench';
 import { RightRail } from './components/RightRail';
@@ -17,6 +23,16 @@ import type {
   UiPrefs,
 } from './types';
 
+function formatErr(err: unknown, fallback = '操作失败'): string {
+  if (typeof err === 'string' && err.trim()) return err;
+  if (err instanceof Error && err.message.trim()) return err.message;
+  if (err && typeof err === 'object' && 'message' in err) {
+    const msg = (err as { message?: unknown }).message;
+    if (typeof msg === 'string' && msg.trim()) return msg;
+  }
+  return fallback;
+}
+
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   const tag = target.tagName.toLowerCase();
@@ -30,6 +46,7 @@ function isEditableTarget(target: EventTarget | null): boolean {
 
 export default function App() {
   const [app, setApp] = useState<AppState | null>(null);
+  const [initError, setInitError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<NavTab>('plan');
   const [startConfirmed, setStartConfirmed] = useState(false);
   const [preflight, setPreflight] = useState<PreflightReport | null>(null);
@@ -44,6 +61,21 @@ export default function App() {
   } | null>(null);
   const toastTimerRef = useRef<number | undefined>(undefined);
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [hideCursorOnTip, setHideCursorOnTip] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('sotto.hideCursorOnTip') !== '0';
+    } catch {
+      return true;
+    }
+  });
+  const [guideOpen, setGuideOpen] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('sotto.guideSeen.v122') !== '1';
+    } catch {
+      return false;
+    }
+  });
+  const [contextPrompt, setContextPrompt] = useState<ContextualPromptKind | null>(null);
   const [focusRequest, setFocusRequest] = useState<{
     target: LatLon;
     zoom?: number;
@@ -81,18 +113,24 @@ export default function App() {
   // Initial load
   useEffect(() => {
     let mounted = true;
-    void api.get_app_state().then((state) => {
-      if (!mounted) return;
-      setApp(state);
-      const hasResume =
-        state.tick.hasCheckpoint ||
-        state.tick.distanceKm * 1000 > 5 ||
-        Boolean(state.tick.rejoinGuide?.active);
-      if (state.route.waypoints.length > 0 || hasResume) {
-        setStartConfirmed(true);
-      }
-      requestFocus(state.startPos);
-    });
+    void api
+      .get_app_state()
+      .then((state) => {
+        if (!mounted) return;
+        setApp(state);
+        const hasResume =
+          state.tick.hasCheckpoint ||
+          state.tick.distanceKm * 1000 > 5 ||
+          Boolean(state.tick.rejoinGuide?.active);
+        if (state.route.waypoints.length > 0 || hasResume) {
+          setStartConfirmed(true);
+        }
+        requestFocus(hasResume ? state.tick.currentPos : state.startPos);
+      })
+      .catch((err: unknown) => {
+        if (!mounted) return;
+        setInitError(formatErr(err, '初始化读取应用状态失败'));
+      });
     return () => {
       mounted = false;
     };
@@ -143,16 +181,90 @@ export default function App() {
     setApp((prev) => (prev ? { ...prev, tick } : prev));
   }, []);
 
-  const updateUiPrefs = useCallback((next: UiPrefs) => {
-    setApp((prev) => (prev ? { ...prev, uiPrefs: next } : prev));
-    void api.save_ui_prefs({ prefs: next }).then((saved) => {
-      setApp((prev) => (prev ? { ...prev, uiPrefs: saved } : prev));
-    });
+  const updateUiPrefs = useCallback(
+    (next: UiPrefs) => {
+      setApp((prev) => (prev ? { ...prev, uiPrefs: next } : prev));
+      void api
+        .save_ui_prefs({ prefs: next })
+        .then((saved) => {
+          setApp((prev) => (prev ? { ...prev, uiPrefs: saved } : prev));
+        })
+        .catch((err: unknown) => {
+          showToast('warn', formatErr(err, '保存界面偏好失败'));
+        });
+    },
+    [showToast]
+  );
+
+  const handleToggleHideCursorOnTip = useCallback((next: boolean) => {
+    setHideCursorOnTip(next);
+    try {
+      window.localStorage.setItem('sotto.hideCursorOnTip', next ? '1' : '0');
+    } catch {
+      // Ignore storage error
+    }
+  }, []);
+
+  const handleCloseGuide = useCallback(() => {
+    setGuideOpen(false);
+    try {
+      window.localStorage.setItem('sotto.guideSeen.v122', '1');
+    } catch {
+      // Ignore storage error
+    }
   }, []);
 
   const handleEmergencyStop = useCallback(() => {
-    void api.emergency_stop().then(applyTick);
-  }, [applyTick]);
+    void api
+      .emergency_stop()
+      .then((tick) => {
+        applyTick(tick);
+        if (tick.distanceKm * 1000 > 5 || tick.hasCheckpoint) {
+          showToast(
+            'info',
+            '已紧急停表并锁死当前断点！现在可直接拖动地图控制点改线，点「继续沿路巡航」将原地平滑归队。'
+          );
+        } else {
+          showToast('info', '已紧急停表');
+        }
+      })
+      .catch((err: unknown) => {
+        showToast('warn', formatErr(err, '紧急停表失败'));
+      });
+  }, [applyTick, showToast]);
+
+  const handleUndo = useCallback(() => {
+    void api
+      .route_undo()
+      .then(applyRoute)
+      .catch((err: unknown) => {
+        showToast('warn', formatErr(err, '撤销路线操作失败'));
+      });
+  }, [applyRoute, showToast]);
+
+  const handleRedo = useCallback(() => {
+    void api
+      .route_redo()
+      .then(applyRoute)
+      .catch((err: unknown) => {
+        showToast('warn', formatErr(err, '重做路线操作失败'));
+      });
+  }, [applyRoute, showToast]);
+
+  const handleJoystickMove = useCallback(
+    (bearingDeg: number, strength: number) => {
+      void api.set_joystick({ bearingDeg, strength }).catch((err: unknown) => {
+        showToast('warn', formatErr(err, '摇杆方向控制失败'));
+      });
+    },
+    [showToast]
+  );
+
+  const handleJoystickStop = useCallback(() => {
+    void api.stop_joystick().catch((err: unknown) => {
+      showToast('warn', formatErr(err, '停止摇杆失败'));
+    });
+  }, [showToast]);
 
   // Global keyboard shortcuts (Ctrl+1/2/3, Ctrl+Z/Y, Space emergency stop, WASD in run mode)
   useEffect(() => {
@@ -169,6 +281,16 @@ export default function App() {
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'F1') {
+        e.preventDefault();
+        setGuideOpen((v) => !v);
+        return;
+      }
+      if (e.key === 'Escape' && guideOpen) {
+        e.preventDefault();
+        handleCloseGuide();
+        return;
+      }
       if (e.ctrlKey && e.key === '1') {
         e.preventDefault();
         setActiveTab('plan');
@@ -195,12 +317,12 @@ export default function App() {
 
       if (e.ctrlKey && e.key.toLowerCase() === 'z' && !e.shiftKey) {
         e.preventDefault();
-        void api.route_undo().then(applyRoute);
+        handleUndo();
         return;
       }
       if ((e.ctrlKey && e.key.toLowerCase() === 'y') || (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'z')) {
         e.preventDefault();
-        void api.route_redo().then(applyRoute);
+        handleRedo();
         return;
       }
 
@@ -210,7 +332,7 @@ export default function App() {
           e.preventDefault();
           wasdSetRef.current.add(lower);
           const b = computeWasdBearing();
-          if (b !== null) void api.set_joystick({ bearingDeg: b, strength: 1 });
+          if (b !== null) handleJoystickMove(b, 1);
         }
       }
     };
@@ -221,9 +343,9 @@ export default function App() {
       wasdSetRef.current.delete(lower);
       const b = computeWasdBearing();
       if (b !== null) {
-        void api.set_joystick({ bearingDeg: b, strength: 1 });
+        handleJoystickMove(b, 1);
       } else {
-        void api.stop_joystick();
+        handleJoystickStop();
       }
     };
 
@@ -233,20 +355,66 @@ export default function App() {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [activeTab, applyRoute, handleEmergencyStop]);
+  }, [
+    activeTab,
+    guideOpen,
+    handleCloseGuide,
+    handleEmergencyStop,
+    handleJoystickMove,
+    handleJoystickStop,
+    handleRedo,
+    handleUndo,
+  ]);
+
+  const commitStartPosition = useCallback(
+    (pt: LatLon, moveCurrent = true) => {
+      void api
+        .set_start_position({ lat: pt.lat, lon: pt.lon, moveCurrent })
+        .then((nextState) => {
+          setApp(nextState);
+          setStartConfirmed(true);
+          requestFocus(moveCurrent ? nextState.tick.currentPos : nextState.startPos);
+          const coordText = `(${nextState.startPos.lat.toFixed(5)}, ${nextState.startPos.lon.toFixed(5)})`;
+          if (moveCurrent && nextState.tick.mumu.connected) {
+            showToast('success', `已设置起点并同步传送至模拟器 ${coordText}`);
+          } else {
+            showToast('info', `已在地图更新起跑点 ${coordText}`);
+          }
+        })
+        .catch((err: unknown) => {
+          showToast('warn', formatErr(err, '设置起点/传送失败'));
+        });
+    },
+    [requestFocus, showToast]
+  );
 
   const handleConfirmStartHere = useCallback(() => {
     if (!app) return;
-    const target = app.startPos;
+    commitStartPosition(app.startPos, true);
+  }, [app, commitStartPosition]);
+
+  const handleReadMumuGps = useCallback(() => {
     void api
-      .set_start_position({ lat: target.lat, lon: target.lon, moveCurrent: true })
-      .then(async (nextState) => {
-        const tick = await api.teleport_to_start();
-        setApp({ ...nextState, tick });
+      .read_mumu_gps()
+      .then(async (pt) => {
+        if (!pt) {
+          showToast('warn', '未能从模拟器读取定位，请确认 MuMu12 已启动');
+          return;
+        }
+        try {
+          const nextState = await api.get_app_state();
+          setApp(nextState);
+        } catch {
+          // Keep current state if refresh fails, still focus on read point
+        }
         setStartConfirmed(true);
-        requestFocus(tick.currentPos);
+        requestFocus(pt, 16);
+        showToast('success', `已从模拟器读取定位 (${pt.lat.toFixed(5)}, ${pt.lon.toFixed(5)})`);
+      })
+      .catch((err: unknown) => {
+        showToast('warn', formatErr(err, '未能从模拟器读取定位，请确认 MuMu12 已启动'));
       });
-  }, [app, requestFocus]);
+  }, [requestFocus, showToast]);
 
   const handleLocateUserGps = useCallback(() => {
     if (locatingGps) return;
@@ -287,8 +455,8 @@ export default function App() {
   if (!app) {
     return (
       <div className="app-root" style={{ alignItems: 'center', justifyContent: 'center' }}>
-        <div style={{ color: 'var(--text-secondary)', fontSize: '0.85rem' }}>
-          正在初始化 步道乐跑 · Sotto 工作台...
+        <div style={{ color: initError ? 'var(--danger)' : 'var(--text-secondary)', fontSize: '0.85rem' }}>
+          {initError ? `初始化失败：${initError}` : '正在初始化 步道乐跑 · Sotto 工作台...'}
         </div>
       </div>
     );
@@ -305,7 +473,15 @@ export default function App() {
         colorMode={app.uiPrefs.colorMode}
         reconnecting={reconnecting}
         onToggleSimMode={() => {
-          void api.toggle_sim_mode({ enabled: !app.tick.simMode }).then(applyTick);
+          void api
+            .toggle_sim_mode({ enabled: !app.tick.simMode })
+            .then((tick) => {
+              applyTick(tick);
+              showToast('info', tick.simMode ? '已开启离线仿真演练模式' : '已退出离线仿真模式');
+            })
+            .catch((err: unknown) => {
+              showToast('warn', formatErr(err, '切换仿真模式失败'));
+            });
         }}
         onChangeAccent={(accent: AccentId) => updateUiPrefs({ ...app.uiPrefs, accent })}
         onToggleColorMode={() =>
@@ -315,12 +491,27 @@ export default function App() {
           })
         }
         onReconnect={() => {
+          if (reconnecting) return;
           setReconnecting(true);
           void api
             .reconnect_mumu()
-            .then(applyTick)
+            .then((tick) => {
+              applyTick(tick);
+              if (tick.mumu.connected) {
+                showToast(
+                  'success',
+                  tick.mumu.message || `已连接 MuMu12 (Android ${tick.mumu.androidVersion || '12'})`
+                );
+              } else {
+                showToast('warn', '未检测到运行中的 MuMu12 实例，请确认模拟器已开机');
+              }
+            })
+            .catch((err: unknown) => {
+              showToast('warn', formatErr(err, '重连 MuMu12 失败'));
+            })
             .finally(() => setReconnecting(false));
         }}
+        onOpenGuide={() => setGuideOpen(true)}
       />
 
       <main className="app-body">
@@ -337,24 +528,9 @@ export default function App() {
           pickedSpotPos={pickedSpotPos}
           onChangeTab={setActiveTab}
           onFocusPoint={(pt, _label, zoom) => requestFocus(pt, zoom)}
-          onSetStartHere={(pt, moveCurrent) => {
-            void api
-              .set_start_position({ lat: pt.lat, lon: pt.lon, moveCurrent })
-              .then((nextState) => {
-                setApp(nextState);
-                setStartConfirmed(true);
-                requestFocus(pt);
-              });
-          }}
+          onSetStartHere={(pt, moveCurrent) => commitStartPosition(pt, moveCurrent)}
           onLocateUserGps={handleLocateUserGps}
-          onReadMumuGps={() => {
-            void api.read_mumu_gps().then((pt) => {
-              if (pt) {
-                setStartConfirmed(true);
-                requestFocus(pt);
-              }
-            });
-          }}
+          onReadMumuGps={handleReadMumuGps}
           onTogglePickSpotMode={setPickSpotMode}
           onAddFavorite={(name, pt) => {
             void api
@@ -364,7 +540,7 @@ export default function App() {
                 showToast('success', `已添加自定义地点「${name}」`);
               })
               .catch((err: unknown) => {
-                showToast('warn', typeof err === 'string' ? err : '添加自定义地点失败');
+                showToast('warn', formatErr(err, '添加自定义地点失败'));
               });
           }}
           onUpdateFavorite={(id, name, pt) => {
@@ -375,44 +551,84 @@ export default function App() {
                 showToast('success', `已更新自定义地点「${name}」`);
               })
               .catch((err: unknown) => {
-                showToast('warn', typeof err === 'string' ? err : '更新自定义地点失败');
+                showToast('warn', formatErr(err, '更新自定义地点失败'));
               });
           }}
           onRemoveFavorite={(id) => {
-            void api.remove_favorite({ id }).then((favorites) => {
-              setApp((prev) => (prev ? { ...prev, favorites } : prev));
-            });
+            void api
+              .remove_favorite({ id })
+              .then((favorites) => {
+                setApp((prev) => (prev ? { ...prev, favorites } : prev));
+                showToast('info', '已删除自定义地点');
+              })
+              .catch((err: unknown) => {
+                showToast('warn', formatErr(err, '删除自定义地点失败'));
+              });
           }}
           onRemoveLandmark={(id) => {
-            void api.remove_campus_landmark({ id }).then((nextState) => {
-              setApp(nextState);
-              showToast('info', '已移除该校区地标');
-            });
+            void api
+              .remove_campus_landmark({ id })
+              .then((nextState) => {
+                setApp(nextState);
+                showToast('info', '已移除该校区地标');
+              })
+              .catch((err: unknown) => {
+                showToast('warn', formatErr(err, '移除校区地标失败'));
+              });
           }}
           onSavePreset={(name) => {
-            void api.route_save_preset({ name }).then((presets) => {
-              setApp((prev) => (prev ? { ...prev, presets } : prev));
-            });
+            void api
+              .route_save_preset({ name })
+              .then((presets) => {
+                setApp((prev) => (prev ? { ...prev, presets } : prev));
+                showToast('success', `已保存预设路线「${name}」`);
+              })
+              .catch((err: unknown) => {
+                showToast('warn', formatErr(err, '保存预设路线失败'));
+              });
           }}
           onLoadPreset={(path) => {
-            void api.route_load_preset({ path }).then((r) => {
-              applyRoute(r);
-              setStartConfirmed(true);
-            });
+            void api
+              .route_load_preset({ path })
+              .then((r) => {
+                applyRoute(r);
+                setStartConfirmed(true);
+                if (r.waypoints[0]) requestFocus(r.waypoints[0]);
+                showToast('success', `已载入预设路线（${r.waypoints.length} 个控制点）`);
+              })
+              .catch((err: unknown) => {
+                showToast('warn', formatErr(err, '载入预设路线失败'));
+              });
           }}
           onDeletePreset={(path) => {
-            void api.route_delete_preset({ path }).then((presets) => {
-              setApp((prev) => (prev ? { ...prev, presets } : prev));
-            });
+            void api
+              .route_delete_preset({ path })
+              .then((presets) => {
+                setApp((prev) => (prev ? { ...prev, presets } : prev));
+                showToast('info', '已删除预设路线');
+              })
+              .catch((err: unknown) => {
+                showToast('warn', formatErr(err, '删除预设路线失败'));
+              });
           }}
           onToggleSegSnap={(segIdx) => {
-            void api.route_toggle_segment_snap({ segIdx }).then(applyRoute);
+            void api
+              .route_toggle_segment_snap({ segIdx })
+              .then(applyRoute)
+              .catch((err: unknown) => {
+                showToast('warn', formatErr(err, '切换路段吸附模式失败'));
+              });
           }}
           onRemoveWaypoint={(index) => {
-            void api.route_remove_point({ index }).then(applyRoute);
+            void api
+              .route_remove_point({ index })
+              .then(applyRoute)
+              .catch((err: unknown) => {
+                showToast('warn', formatErr(err, '删除控制点失败'));
+              });
           }}
-          onUndo={() => void api.route_undo().then(applyRoute)}
-          onRedo={() => void api.route_redo().then(applyRoute)}
+          onUndo={handleUndo}
+          onRedo={handleRedo}
         />
 
         <MapWorkbench
@@ -455,57 +671,93 @@ export default function App() {
           onChangeLayer={(mapLayer: MapLayerId) => updateUiPrefs({ ...app.uiPrefs, mapLayer })}
           onToggleShowRoads={(showRoads) => updateUiPrefs({ ...app.uiPrefs, showRoads })}
           onRefreshRoads={(bbox) => {
-            void api.refresh_viewport_roads(bbox).then((nextState) => setApp(nextState));
-          }}
-          onRetryTiles={() => {
-            void api.retry_failed_tiles();
-          }}
-          onConfirmStartHere={handleConfirmStartHere}
-          onPickStartPos={(pt) => {
             void api
-              .set_start_position({ lat: pt.lat, lon: pt.lon, moveCurrent: true })
-              .then(async (nextState) => {
-                const tick = await api.teleport_to_start();
-                setApp({ ...nextState, tick });
-                setStartConfirmed(true);
-                requestFocus(tick.currentPos);
+              .refresh_viewport_roads(bbox)
+              .then((nextState) => {
+                setApp(nextState);
+                showToast('success', `已刷新视野路网（${nextState.roadSummary.label}）`);
+              })
+              .catch((err: unknown) => {
+                showToast('warn', formatErr(err, '刷新视野路网失败'));
               });
           }}
+          onRetryTiles={() => {
+            void api
+              .retry_failed_tiles()
+              .then((count) => {
+                showToast('info', count > 0 ? `已触发重试 ${count} 张失败瓦片` : '当前无失败瓦片需要重试');
+              })
+              .catch((err: unknown) => {
+                showToast('warn', formatErr(err, '重试地图瓦片失败'));
+              });
+          }}
+          onConfirmStartHere={handleConfirmStartHere}
+          onPickStartPos={(pt) => commitStartPosition(pt, true)}
           onAddPoint={(pt) => {
             setStartConfirmed(true);
-            void api.route_add_point({ lat: pt.lat, lon: pt.lon }).then(applyRoute);
+            void api
+              .route_add_point({ lat: pt.lat, lon: pt.lon })
+              .then(applyRoute)
+              .catch((err: unknown) => {
+                showToast('warn', formatErr(err, '添加控制点失败'));
+              });
           }}
           onInsertPoint={(index, pt) => {
-            void api.route_insert_point({ index, lat: pt.lat, lon: pt.lon }).then(applyRoute);
+            void api
+              .route_insert_point({ index, lat: pt.lat, lon: pt.lon })
+              .then(applyRoute)
+              .catch((err: unknown) => {
+                showToast('warn', formatErr(err, '插入控制点失败'));
+              });
           }}
           onMovePoint={(index, pt, recordUndo) => {
             void api
               .route_move_point({ index, lat: pt.lat, lon: pt.lon, recordUndo })
-              .then(applyRoute);
+              .then(applyRoute)
+              .catch((err: unknown) => {
+                showToast('warn', formatErr(err, '移动控制点失败'));
+              });
           }}
           onRemovePoint={(index) => {
-            void api.route_remove_point({ index }).then(applyRoute);
+            void api
+              .route_remove_point({ index })
+              .then(applyRoute)
+              .catch((err: unknown) => {
+                showToast('warn', formatErr(err, '删除控制点失败'));
+              });
           }}
-          onJoystickMove={(bearingDeg, strength) => {
-            void api.set_joystick({ bearingDeg, strength });
-          }}
-          onJoystickRelease={() => {
-            void api.stop_joystick();
-          }}
+          onJoystickMove={handleJoystickMove}
+          onJoystickRelease={handleJoystickStop}
         />
 
         <RightRail
           activeTab={activeTab}
           app={app}
           followRunner={app.uiPrefs.followRunner}
+          hideCursorOnTip={hideCursorOnTip}
           preflight={preflight}
           busyAction={busyAction}
+          onToggleHideCursorOnTip={handleToggleHideCursorOnTip}
+          onOpenGuide={() => setGuideOpen(true)}
           onEmergencyStop={handleEmergencyStop}
           onUpdateRouteOptions={(opts) => {
-            void api.route_set_options(opts).then(applyRoute);
+            void api
+              .route_set_options(opts)
+              .then(applyRoute)
+              .catch((err: unknown) => {
+                showToast('warn', formatErr(err, '更新路线参数失败'));
+              });
           }}
           onSnapOnline={() => {
-            void api.route_snap_online().then(applyRoute);
+            void api
+              .route_snap_online()
+              .then((r) => {
+                applyRoute(r);
+                showToast('success', `已完成在线贴路重算（${r.snapSource}）`);
+              })
+              .catch((err: unknown) => {
+                showToast('warn', formatErr(err, '在线吸附失败'));
+              });
           }}
           onLoadStadium6={() => {
             void api
@@ -514,129 +766,405 @@ export default function App() {
                 applyRoute(r);
                 setStartConfirmed(true);
                 if (r.waypoints[0]) requestFocus(r.waypoints[0]);
+                showToast('success', '已生成 6 点标准操场跑道');
               })
               .catch((err: unknown) => {
-                showToast('warn', typeof err === 'string' ? err : err instanceof Error ? err.message : '加载6点操场失败');
+                showToast('warn', formatErr(err, '加载6点操场失败'));
               });
           }}
           onClearRoute={() => {
-            void api.route_clear().then(applyRoute);
+            void api
+              .route_clear()
+              .then((r) => {
+                applyRoute(r);
+                showToast('info', '已清空全部控制点');
+              })
+              .catch((err: unknown) => {
+                showToast('warn', formatErr(err, '清空控制点失败'));
+              });
           }}
           onImportRoute={() => {
-            void api.route_import_dialog().then((r) => {
-              if (r) {
-                applyRoute(r);
-                setStartConfirmed(true);
-              }
-            });
+            void api
+              .route_import_dialog()
+              .then((r) => {
+                if (r) {
+                  applyRoute(r);
+                  setStartConfirmed(true);
+                  if (r.waypoints[0]) requestFocus(r.waypoints[0]);
+                  showToast('success', `已导入轨迹（${r.waypoints.length} 个控制点）`);
+                }
+              })
+              .catch((err: unknown) => {
+                showToast('warn', formatErr(err, '导入轨迹失败'));
+              });
           }}
           onExportRoute={() => {
-            void api.route_export_dialog();
+            void api
+              .route_export_dialog()
+              .then((savedPath) => {
+                if (savedPath) {
+                  showToast('success', `已导出轨迹至 ${savedPath}`);
+                }
+              })
+              .catch((err: unknown) => {
+                showToast('warn', formatErr(err, '导出轨迹失败'));
+              });
           }}
           onStartCruise={(restart) => {
-            void api.start_route_cruise({ restart }).then(applyTick);
+            if (app.route.waypoints.length < 2) {
+              setContextPrompt({ kind: 'empty-route' });
+              return;
+            }
+            if (!app.tick.simMode && !app.tick.mumu.connected) {
+              setContextPrompt({ kind: 'offline-cruise', restart });
+              return;
+            }
+            void api
+              .start_route_cruise({ restart })
+              .then((tick) => {
+                applyTick(tick);
+                showToast(
+                  'success',
+                  restart
+                    ? '已重置进度并从起点开始沿路巡航'
+                    : tick.rejoinGuide?.active
+                      ? '已开启平滑归队并恢复沿路巡航'
+                      : '已启动沿路自动巡航'
+                );
+              })
+              .catch((err: unknown) => {
+                showToast('warn', formatErr(err, '启动沿路巡航失败'));
+              });
           }}
           onClearCheckpoint={() => {
-            void api.clear_run_checkpoint().then(applyTick);
+            void api
+              .clear_run_checkpoint()
+              .then((tick) => {
+                applyTick(tick);
+                showToast('info', '已清除历史断点存档');
+              })
+              .catch((err: unknown) => {
+                showToast('warn', formatErr(err, '清除断点失败'));
+              });
           }}
           onTeleportToStart={() => {
-            void api.teleport_to_start().then((tick) => {
-              applyTick(tick);
-              requestFocus(tick.currentPos);
-            });
+            void api
+              .teleport_to_start()
+              .then((tick) => {
+                applyTick(tick);
+                requestFocus(tick.currentPos);
+                if (tick.mumu.connected) {
+                  showToast('success', '已将模拟器定位传送回起跑点');
+                } else if (tick.simMode) {
+                  showToast('info', '仿真演练：已将虚拟跑者传送回起跑点');
+                } else {
+                  showToast('info', '当前未连接 MuMu12，已在本地地图重置定位至起跑点');
+                }
+              })
+              .catch((err: unknown) => {
+                showToast('warn', formatErr(err, '传送至起跑点失败'));
+              });
           }}
           onClearTrail={() => {
-            void api.clear_trail().then(applyTick);
+            void api
+              .clear_trail()
+              .then((tick) => {
+                applyTick(tick);
+                showToast('info', '已清除绿色轨迹痕迹');
+              })
+              .catch((err: unknown) => {
+                showToast('warn', formatErr(err, '清除轨迹痕迹失败'));
+              });
           }}
           onUpdatePaceConfig={(cfg: PaceConfig) => {
             setApp((prev) => (prev ? { ...prev, paceConfig: cfg } : prev));
-            void api.update_pace_config({ cfg }).then((saved) => {
-              setApp((prev) => (prev ? { ...prev, paceConfig: saved } : prev));
-            });
+            void api
+              .update_pace_config({ cfg })
+              .then((saved) => {
+                setApp((prev) => (prev ? { ...prev, paceConfig: saved } : prev));
+              })
+              .catch((err: unknown) => {
+                showToast('warn', formatErr(err, '更新配速配置失败'));
+              });
           }}
           onSetSpeedOverride={(speedMs) => {
-            void api.set_speed_override({ speedMs }).then(applyTick);
+            void api
+              .set_speed_override({ speedMs })
+              .then((tick) => {
+                applyTick(tick);
+                showToast('info', `已手动接管速度：${speedMs.toFixed(2)} m/s (${tick.paceStr}/km)`);
+              })
+              .catch((err: unknown) => {
+                showToast('warn', formatErr(err, '设置手动速度失败'));
+              });
           }}
           onSetMotionFlags={(naturalSway, holdJoystick) => {
             setApp((prev) => (prev ? { ...prev, naturalSway, holdJoystick } : prev));
-            void api.set_motion_flags({ naturalSway, holdJoystick });
+            void api.set_motion_flags({ naturalSway, holdJoystick }).catch((err: unknown) => {
+              showToast('warn', formatErr(err, '更新运动参数失败'));
+            });
           }}
           onToggleFollowRunner={(followRunner) =>
             updateUiPrefs({ ...app.uiPrefs, followRunner })
           }
-          onDpadDirection={(bearingDeg) => {
-            void api.set_joystick({ bearingDeg, strength: 1 });
-          }}
-          onDpadStop={() => {
-            void api.stop_joystick();
-          }}
+          onDpadDirection={(bearingDeg) => handleJoystickMove(bearingDeg, 1)}
+          onDpadStop={handleJoystickStop}
           onSetSimSpeed={(multiplier) => {
-            void api.set_sim_speed({ multiplier }).then(applyTick);
+            void api
+              .set_sim_speed({ multiplier })
+              .then(applyTick)
+              .catch((err: unknown) => {
+                showToast('warn', formatErr(err, '设置仿真倍速失败'));
+              });
           }}
           onSimFaceVerify={() => {
-            void api.sim_trigger_face_verify().then(applyTick);
+            void api
+              .sim_trigger_face_verify()
+              .then(applyTick)
+              .catch((err: unknown) => {
+                showToast('warn', formatErr(err, '触发模拟人脸验证失败'));
+              });
           }}
           onSimAppPause={() => {
-            void api.sim_trigger_app_pause().then(applyTick);
+            void api
+              .sim_trigger_app_pause()
+              .then(applyTick)
+              .catch((err: unknown) => {
+                showToast('warn', formatErr(err, '触发模拟暂停失败'));
+              });
           }}
           onSimClearAlert={() => {
-            void api.sim_clear_alert().then(applyTick);
+            void api
+              .sim_clear_alert()
+              .then((tick) => {
+                applyTick(tick);
+                showToast('success', '已解除仿真告警，可继续巡航');
+              })
+              .catch((err: unknown) => {
+                showToast('warn', formatErr(err, '清除仿真告警失败'));
+              });
           }}
           onSimReset={() => {
-            void api.sim_reset().then(applyTick);
+            void api
+              .sim_reset()
+              .then((tick) => {
+                applyTick(tick);
+                showToast('info', '已重置仿真演练状态');
+              })
+              .catch((err: unknown) => {
+                showToast('warn', formatErr(err, '重置仿真演练失败'));
+              });
           }}
           onImportCampus={() => {
-            void api.import_campus_dialog().then((nextState) => {
-              if (nextState) {
-                setApp(nextState);
-                const hasResume =
-                  nextState.tick.hasCheckpoint ||
-                  nextState.tick.distanceKm * 1000 > 5 ||
-                  Boolean(nextState.tick.rejoinGuide?.active);
-                setStartConfirmed(nextState.route.waypoints.length > 0 || hasResume);
-                requestFocus(nextState.startPos);
-              }
-            });
+            void api
+              .import_campus_dialog()
+              .then((nextState) => {
+                if (nextState) {
+                  setApp(nextState);
+                  const hasResume =
+                    nextState.tick.hasCheckpoint ||
+                    nextState.tick.distanceKm * 1000 > 5 ||
+                    Boolean(nextState.tick.rejoinGuide?.active);
+                  setStartConfirmed(nextState.route.waypoints.length > 0 || hasResume);
+                  requestFocus(hasResume ? nextState.tick.currentPos : nextState.startPos);
+                  showToast('success', `已导入校区配置「${nextState.campus.campusName}」`);
+                }
+              })
+              .catch((err: unknown) => {
+                showToast('warn', formatErr(err, '导入校区文件失败'));
+              });
           }}
           onExportCampus={() => {
-            void api.export_campus_dialog();
+            void api
+              .export_campus_dialog()
+              .then((savedPath) => {
+                if (savedPath) {
+                  showToast('success', `已导出校区配置至 ${savedPath}`);
+                }
+              })
+              .catch((err: unknown) => {
+                showToast('warn', formatErr(err, '导出校区文件失败'));
+              });
           }}
           onRunPreflight={() => {
             setBusyAction('preflight');
             void api
               .run_preflight_check()
-              .then(setPreflight)
+              .then((report) => {
+                setPreflight(report);
+                showToast(
+                  report.ok ? 'success' : 'warn',
+                  report.ok
+                    ? '环境 7 项安全自检全部通过'
+                    : `环境自检发现 ${report.errors.length} 项错误、${report.warnings.length} 项警告`
+                );
+              })
+              .catch((err: unknown) => {
+                showToast('warn', formatErr(err, '环境 7 项自检失败'));
+              })
               .finally(() => setBusyAction(null));
           }}
           onProvisionMumu12={() => {
             setBusyAction('mumu12');
-            void api.provision_mumu12().finally(() => setBusyAction(null));
+            setContextPrompt({ kind: 'provision', target: 'mumu12', status: 'running' });
+            void api
+              .provision_mumu12()
+              .then((res) => {
+                setContextPrompt((prev) =>
+                  prev && prev.kind === 'provision' && prev.target === 'mumu12'
+                    ? { ...prev, status: res.ok ? 'ok' : 'error', summary: res.detail }
+                    : prev
+                );
+                showToast(res.ok ? 'success' : 'warn', res.detail);
+                return api.get_tick_state().then(applyTick);
+              })
+              .catch((err: unknown) => {
+                const msg = typeof err === 'string' ? err : '配置 MuMu12 异常';
+                setContextPrompt((prev) =>
+                  prev && prev.kind === 'provision' && prev.target === 'mumu12'
+                    ? { ...prev, status: 'error', summary: msg }
+                    : prev
+                );
+                showToast('warn', msg);
+              })
+              .finally(() => setBusyAction(null));
           }}
           onProvisionLepao431={() => {
             setBusyAction('lepao');
-            void api.provision_lepao431().finally(() => setBusyAction(null));
+            setContextPrompt({ kind: 'provision', target: 'lepao', status: 'running' });
+            void api
+              .provision_lepao431()
+              .then((res) => {
+                setContextPrompt((prev) =>
+                  prev && prev.kind === 'provision' && prev.target === 'lepao'
+                    ? { ...prev, status: res.ok ? 'ok' : 'error', summary: res.detail }
+                    : prev
+                );
+                showToast(res.ok ? 'success' : 'warn', res.detail);
+                return api.get_tick_state().then(applyTick);
+              })
+              .catch((err: unknown) => {
+                const msg = typeof err === 'string' ? err : '下载/安装步道乐跑 v4.3.1 异常';
+                setContextPrompt((prev) =>
+                  prev && prev.kind === 'provision' && prev.target === 'lepao'
+                    ? { ...prev, status: 'error', summary: msg }
+                    : prev
+                );
+                showToast('warn', msg);
+              })
+              .finally(() => setBusyAction(null));
           }}
           onApplyAntiUpdate={() => {
             setBusyAction('anti');
-            void api.apply_anti_update().finally(() => setBusyAction(null));
+            void api
+              .apply_anti_update()
+              .then((res) => {
+                showToast(res.ok ? 'success' : 'warn', res.detail);
+              })
+              .catch((err: unknown) => {
+                showToast('warn', formatErr(err, '锁定防更新策略失败'));
+              })
+              .finally(() => setBusyAction(null));
           }}
-          onSaveAmapKey={(amapKey) => updateUiPrefs({ ...app.uiPrefs, amapKey })}
-          onReadMumuGps={() => {
-            void api.read_mumu_gps().then((pt) => {
-              if (pt) {
-                setStartConfirmed(true);
-                requestFocus(pt);
-              }
-            });
+          onSaveAmapKey={(amapKey) => {
+            updateUiPrefs({ ...app.uiPrefs, amapKey });
+            showToast('success', amapKey ? '已保存高德 Web Key' : '已清空高德 Web Key');
           }}
+          onReadMumuGps={handleReadMumuGps}
           onClearTileCache={() => {
-            void api.clear_tile_cache();
+            void api
+              .clear_tile_cache()
+              .then(() => {
+                showToast('info', '已清空地图瓦片缓存');
+              })
+              .catch((err: unknown) => {
+                showToast('warn', formatErr(err, '清空瓦片缓存失败'));
+              });
           }}
           onClearLogs={() => {
-            void api.clear_logs().then(applyTick);
+            void api
+              .clear_logs()
+              .then((tick) => {
+                applyTick(tick);
+                showToast('info', '已清空活动日志');
+              })
+              .catch((err: unknown) => {
+                showToast('warn', formatErr(err, '清空日志失败'));
+              });
           }}
         />
       </main>
+
+      <GuideModal
+        open={guideOpen}
+        appName="Lepao Killer"
+        multiApp={false}
+        hideCursorOnTip={hideCursorOnTip}
+        onToggleHideCursorOnTip={handleToggleHideCursorOnTip}
+        onClose={handleCloseGuide}
+        onEnableSimDemo={() => {
+          if (!app.tick.simMode) {
+            void api
+              .toggle_sim_mode({ enabled: true })
+              .then((tick) => {
+                applyTick(tick);
+                showToast('info', '已开启离线仿真演练模式：在地图上左键点选几个点，再点「开始沿路巡航」即可体验！');
+              })
+              .catch((err: unknown) => {
+                showToast('warn', formatErr(err, '开启仿真模式失败'));
+              });
+          } else {
+            showToast('info', '已处于离线仿真演练模式：在地图上左键点选几个点，再点「开始沿路巡航」即可体验！');
+          }
+        }}
+        onJumpToSystemTab={() => setActiveTab('system')}
+      />
+
+      <ContextualPromptModal
+        prompt={contextPrompt}
+        logs={app.tick.logs}
+        onClose={() => setContextPrompt(null)}
+        onLoadStadium6={() => {
+          void api
+            .route_load_stadium6()
+            .then((r) => {
+              applyRoute(r);
+              setStartConfirmed(true);
+              if (r.waypoints[0]) requestFocus(r.waypoints[0]);
+              showToast('success', '已生成 6 点标准操场跑道，可拖动控制点贴合你的学校操场！');
+            })
+            .catch((err: unknown) => {
+              showToast('warn', formatErr(err, '加载6点操场失败'));
+            });
+        }}
+        onFocusPlanTab={() => setActiveTab('plan')}
+        onStartSimCruise={(restart) => {
+          void api
+            .toggle_sim_mode({ enabled: true })
+            .then(async () => {
+              const tick = await api.start_route_cruise({ restart });
+              applyTick(tick);
+              showToast('success', '已开启离线仿真模式并启动沿路巡航！');
+            })
+            .catch((err: unknown) => {
+              showToast('warn', formatErr(err, '开启仿真巡航失败'));
+            });
+        }}
+        onForceOfflineCruise={(restart) => {
+          void api
+            .start_route_cruise({ restart })
+            .then((tick) => {
+              applyTick(tick);
+              showToast('info', '已启动本地离线巡航（仅在软件地图预览）');
+            })
+            .catch((err: unknown) => {
+              showToast('warn', formatErr(err, '启动离线巡航失败'));
+            });
+        }}
+        onJumpToSystemTab={() => setActiveTab('system')}
+      />
+
+      <HoverTipOverlay hideCursorOnTip={hideCursorOnTip} />
 
       {toast && (
         <div

@@ -1,6 +1,6 @@
 [package]
 name = "lepao-killer"
-version = "1.2.1"
+version = "1.2.2"
 description = "Lepao Killer — Zero-Python Rust + Tauri v2 + Sotto Fluent UI desktop workbench"
 authors = ["WENlink106795"]
 license = "MIT"

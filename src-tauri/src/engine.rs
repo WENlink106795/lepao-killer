@@ -17,6 +17,8 @@ pub const FACE_SLOW_SPEED_MS: f64 = 0.65;
 pub const REJOIN_ARRIVAL_TOL_M: f64 = 1.5;
 pub const SAME_ROUTE_PAUSE_TOL_M: f64 = 2.0;
 pub const CORNER_LOOKAHEAD_M: f64 = 18.0;
+pub const MAX_REJOIN_DISTANCE_M: f64 = 3000.0;
+pub const MAX_CONSECUTIVE_SEND_FAILURES: u32 = 5;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -86,6 +88,9 @@ pub struct MotionEngine {
     last_pace_sample: PaceSample,
     logs: Vec<String>,
     rng: rand::rngs::StdRng,
+    consecutive_send_failures: u32,
+    defer_client_push: bool,
+    deferred_push: Option<(f64, f64)>,
 }
 
 impl Default for MotionEngine {
@@ -146,6 +151,9 @@ impl MotionEngine {
             last_pace_sample,
             logs: Vec::new(),
             rng: rand::rngs::StdRng::seed_from_u64(seed),
+            consecutive_send_failures: 0,
+            defer_client_push: false,
+            deferred_push: None,
         }
     }
 
@@ -154,6 +162,12 @@ impl MotionEngine {
         self.stop_feeder();
         self.client = client;
         self.hold_reason = None;
+        self.consecutive_send_failures = 0;
+        self.deferred_push = None;
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.mode == "route" || self.mode == "joystick"
     }
 
     pub fn client(&self) -> Option<&MumuClient> {
@@ -233,7 +247,18 @@ impl MotionEngine {
         if !LatLon::new(lat, lon).is_valid() {
             return Err("目标位置坐标无效".to_string());
         }
-        self.send_position(lat, lon, push_to_client)?;
+        if push_to_client {
+            if let Some(ref client) = self.client {
+                if self.defer_client_push {
+                    self.deferred_push = Some((lat, lon));
+                } else if let Err(err) = client.set_wgs84(lat, lon) {
+                    self.push_log(format!("⚠ 写入模拟器定位失败：{err}"));
+                    return Err(err);
+                } else {
+                    self.consecutive_send_failures = 0;
+                }
+            }
+        }
         self.lat = lat;
         self.lon = lon;
         if reset_trail {
@@ -245,16 +270,64 @@ impl MotionEngine {
         Ok(())
     }
 
-    fn send_position(&mut self, lat: f64, lon: f64, enabled: bool) -> Result<(), String> {
-        if enabled {
-            if let Some(ref client) = self.client {
-                if let Err(err) = client.set_wgs84(lat, lon) {
+    /// Records the result of an asynchronous/out-of-lock position push.
+    /// Returns `true` if consecutive failures reached `MAX_CONSECUTIVE_SEND_FAILURES` and triggered a pause.
+    pub fn record_client_push_result(&mut self, res: Result<(), String>) -> bool {
+        match res {
+            Ok(()) => {
+                if self.consecutive_send_failures >= 2 {
+                    self.push_log("✔ 模拟器定位通信已恢复");
+                }
+                self.consecutive_send_failures = 0;
+                false
+            }
+            Err(err) => {
+                if self.mode == "idle" {
+                    return false;
+                }
+                self.consecutive_send_failures += 1;
+                let count = self.consecutive_send_failures;
+                if count >= MAX_CONSECUTIVE_SEND_FAILURES {
+                    self.push_log(format!(
+                        "错误：连续 {count} 次向模拟器注入定位失败，已自动暂停，请检查 MuMu12 连接状态：{err}"
+                    ));
                     self.stop_motion();
-                    return Err(err);
+                    true
+                } else {
+                    self.push_log(format!(
+                        "⚠ 模拟器定位注入瞬时失败 ({count}/{MAX_CONSECUTIVE_SEND_FAILURES})：{err}"
+                    ));
+                    false
                 }
             }
         }
-        Ok(())
+    }
+
+    fn send_position(&mut self, lat: f64, lon: f64, enabled: bool) -> Result<(), String> {
+        if !enabled {
+            return Ok(());
+        }
+        if self.client.is_none() {
+            return Ok(());
+        }
+        if self.defer_client_push {
+            self.deferred_push = Some((lat, lon));
+            return Ok(());
+        }
+        let res = {
+            let client = self.client.as_ref().expect("checked is_some");
+            client.set_wgs84(lat, lon)
+        };
+        match res {
+            Ok(()) => {
+                let _ = self.record_client_push_result(Ok(()));
+                Ok(())
+            }
+            Err(err) => {
+                let _ = self.record_client_push_result(Err(err.clone()));
+                Err(err)
+            }
+        }
     }
 
     fn append_trail(&mut self, lat: f64, lon: f64) {
@@ -338,23 +411,11 @@ impl MotionEngine {
             .route_target_m
             .unwrap_or_else(|| route.total_distance_m().max(400.0));
 
-        let resume_label: String;
-        if snap_to_start || !resume {
-            self.route_run_m = 0.0;
-            self.route_dist = 0.0;
-            self.route_sway = 0.0;
-            self.rejoin_active = false;
-            self.rejoin_target = None;
-            self.route_edited = false;
+        let can_resume = resume && self.has_resumable_progress();
+        let mut cross_city_reset = false;
+        let mut proj_info: Option<(f64, f64)> = None;
 
-            let cfg = self.pace_profile.config().clone();
-            self.pace_profile = HumanPaceProfile::new(cfg, target_dist_m);
-
-            let start_pt = route.position_at(0.0);
-            self.set_position(start_pt.lat, start_pt.lon, true, false)?;
-            self.bearing = route.bearing_at(0.0);
-            resume_label = "从起点开始".to_string();
-        } else {
+        if !snap_to_start && can_resume {
             let hint = if same_route || (prev_sig.is_none() && self.route_dist > 0.0) {
                 Some(self.route_dist)
             } else {
@@ -374,6 +435,37 @@ impl MotionEngine {
                 let pr = route.project_point(self.lat, self.lon, None, None);
                 (pr.dist_m, pr.err_m)
             };
+
+            if off_m >= MAX_REJOIN_DISTANCE_M {
+                cross_city_reset = true;
+            } else {
+                proj_info = Some((proj_d, off_m));
+            }
+        }
+
+        let resume_label: String;
+        if snap_to_start || !can_resume || cross_city_reset {
+            self.route_run_m = 0.0;
+            self.route_dist = 0.0;
+            self.route_sway = 0.0;
+            self.rejoin_active = false;
+            self.rejoin_target = None;
+            self.route_edited = false;
+
+            let cfg = self.pace_profile.config().clone();
+            self.pace_profile = HumanPaceProfile::new(cfg, target_dist_m);
+
+            let start_pt = route.position_at(0.0);
+            let reset_trail = !self.has_resumable_progress() || cross_city_reset || snap_to_start;
+            self.set_position(start_pt.lat, start_pt.lon, true, reset_trail)?;
+            self.bearing = route.bearing_at(0.0);
+            resume_label = if cross_city_reset {
+                "跨城/远距新路线，已定位至路线起点".to_string()
+            } else {
+                "从起点开始".to_string()
+            };
+        } else {
+            let (proj_d, off_m) = proj_info.unwrap_or((0.0, 0.0));
 
             self.route_dist = proj_d;
             if let Some(tm) = self.route_target_m {
@@ -424,14 +516,37 @@ impl MotionEngine {
         Ok(())
     }
 
+    /// Starts/resumes route while deferring any `MumuClient::set_wgs84` call so callers
+    /// can release any outer `AppState` mutex before performing network/IPC I/O.
+    pub fn start_route_detached(
+        &mut self,
+        route: ActiveRoute,
+        target_km: Option<f64>,
+        snap_to_start: bool,
+        resume: bool,
+    ) -> Result<Option<(MumuClient, f64, f64)>, String> {
+        self.defer_client_push = true;
+        self.deferred_push = None;
+        let res = self.start_route(route, target_km, snap_to_start, resume);
+        self.defer_client_push = false;
+        let push = self
+            .deferred_push
+            .take()
+            .and_then(|(lat, lon)| self.client.clone().map(|c| (c, lat, lon)));
+        res.map(|()| push)
+    }
+
     /// Evaluate whether resuming onto `route` from current `(lat, lon)` requires smooth rejoin (> 1.5m off-track).
     pub fn preview_rejoin_for(&self, route: &ActiveRoute) -> (bool, Option<LatLon>, f64, bool) {
+        if !self.has_resumable_progress() {
+            return (false, None, 0.0, false);
+        }
         let sig = route.route_sig();
         let same_route = self.route_sig.as_deref() == Some(sig.as_str());
         let route_edited = self.route_sig.is_some() && !same_route;
         let hint = if same_route { Some(self.route_dist) } else { None };
         let pr = route.project_point(self.lat, self.lon, hint, None);
-        if pr.err_m > REJOIN_ARRIVAL_TOL_M {
+        if pr.err_m > REJOIN_ARRIVAL_TOL_M && pr.err_m < MAX_REJOIN_DISTANCE_M {
             (
                 true,
                 Some(route.position_at(pr.dist_m)),
@@ -584,6 +699,20 @@ impl MotionEngine {
             }
         }
         self.snapshot()
+    }
+
+    /// Advances motion while deferring the blocking `MumuClient::set_wgs84` call so callers
+    /// can release any outer `AppState` mutex before performing network/IPC I/O.
+    pub fn step_detached(&mut self, dt_s: f64) -> (EngineSnapshot, Option<(MumuClient, f64, f64)>) {
+        self.defer_client_push = true;
+        self.deferred_push = None;
+        let snap = self.step(dt_s);
+        self.defer_client_push = false;
+        let push = self
+            .deferred_push
+            .take()
+            .and_then(|(lat, lon)| self.client.clone().map(|c| (c, lat, lon)));
+        (snap, push)
     }
 
     fn step_chunk(&mut self, dt: f64) {
@@ -1120,5 +1249,87 @@ mod tests {
         engine.emergency_stop();
         assert_eq!(engine.snapshot().mode, "idle");
         assert_eq!(engine.snapshot().speed_ms, 0.0);
+    }
+
+    #[test]
+    fn test_fresh_start_and_cross_city_snap_directly_to_route_start_without_rejoin() {
+        // 1. Fresh run (no resumable progress) positioned 500m away from route, started with resume=true:
+        // Must snap directly to route start (s=0, rejoin_active=false), NOT walk 500m to rejoin!
+        let route_far = make_rect_route(500.0, 0.0);
+        let route_start = route_far.position_at(0.0);
+        let mut engine = MotionEngine::new(DEFAULT_START_LAT, DEFAULT_START_LON, PaceConfig::default());
+        assert!(!engine.has_resumable_progress());
+
+        engine.start_route(route_far, Some(2.0), false, true).unwrap();
+        let snap = engine.snapshot();
+        assert_eq!(snap.mode, "route");
+        assert!(!snap.rejoin_active);
+        assert_eq!(snap.route_progress_m, 0.0);
+        assert!((snap.lat - route_start.lat).abs() < 1e-8);
+        assert!((snap.lon - route_start.lon).abs() < 1e-8);
+
+        // 2. Resumable progress in Beijing, then starting a route in Wuhan (> 3000m away):
+        // Must reset progress and snap directly to Wuhan route start without rejoin!
+        engine.step(2.0);
+        engine.stop_motion();
+        assert!(engine.has_resumable_progress());
+
+        let shanghai_pts = vec![
+            LatLon::new(31.230400, 121.473700),
+            LatLon::new(31.231400, 121.473700),
+            LatLon::new(31.231400, 121.474900),
+            LatLon::new(31.230400, 121.474900),
+        ];
+        let remote_track = build_polyline_route(&shanghai_pts, LoopType::Closed, 0.0, false, false, 0.0, false).unwrap();
+        let remote_route = ActiveRoute::Track(remote_track);
+        let remote_start = remote_route.position_at(0.0);
+
+        engine.start_route(remote_route, Some(2.0), false, true).unwrap();
+        let snap2 = engine.snapshot();
+        assert!(!snap2.rejoin_active);
+        assert_eq!(snap2.route_run_m, 0.0);
+        assert_eq!(snap2.route_progress_m, 0.0);
+        assert!((snap2.lat - remote_start.lat).abs() < 1e-8);
+        assert!((snap2.lon - remote_start.lon).abs() < 1e-8);
+    }
+
+    #[test]
+    fn test_send_position_transient_failures_tolerate_under_threshold_and_pause_at_five() {
+        use crate::mumu::MumuClient;
+        use std::net::TcpListener;
+
+        // Bind then immediately drop listener so port refuses connections deterministically in <1ms
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead_port = listener.local_addr().unwrap().port();
+        drop(listener);
+
+        let dead_client = MumuClient {
+            vm_index: 0,
+            gateway_port: dead_port,
+            manager_path: None,
+            adb_path: None,
+            serial: "127.0.0.1:16384".to_string(),
+            mumu_coord: "bd09".to_string(),
+            offset_north_m: 0.0,
+            offset_east_m: 0.0,
+        };
+
+        let mut engine = MotionEngine::default();
+        engine.attach_client(Some(dead_client));
+        engine.set_joystick(Some(90.0), 1.0);
+
+        for i in 1..MAX_CONSECUTIVE_SEND_FAILURES {
+            let snap = engine.step(0.2);
+            assert_eq!(snap.mode, "joystick", "transient failure #{i} must not stop motion");
+        }
+        let logs_before = engine.drain_logs();
+        assert!(logs_before.iter().any(|l| l.contains("(1/5)")));
+        assert!(logs_before.iter().any(|l| l.contains("(4/5)")));
+
+        // 5th consecutive failure must pause and emit explicit error log
+        let snap5 = engine.step(0.2);
+        assert_eq!(snap5.mode, "idle");
+        let logs5 = engine.drain_logs();
+        assert!(logs5.iter().any(|l| l.contains("连续 5 次") && l.contains("自动暂停")));
     }
 }
