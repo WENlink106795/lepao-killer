@@ -1,4 +1,9 @@
 //! Dry-run trajectory & telemetry simulation driver with virtual checkpoints and fault injection.
+//!
+//! # 离线仿真契约
+//! - 与 `MotionEngine` 共享同一套 `WGS-84` 坐标与 `ActiveRoute` 投影模型，不依赖真实 MuMu12 实例即可验证
+//!   `1x/5x/10x` 倍速巡航、虚拟打卡点（默认半径 `18.0 m`）触发与人脸/暂停护航演练。
+//! - `SimDriverState` 随 `RunCheckpoint` 原子落盘，重启后可无损恢复虚拟打卡点进度。
 
 use crate::campus::{DEFAULT_START_LAT, DEFAULT_START_LON};
 use crate::geo::{haversine_m, offset_meters, LatLon};

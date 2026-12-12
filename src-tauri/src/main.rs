@@ -1,6 +1,13 @@
 // Prevents additional console window on Windows in release, DO NOT REMOVE!!
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+//! Dual-mode desktop & CLI entry point.
+//!
+//! Release builds set `windows_subsystem = "windows"` so double-clicking `LepaoKiller.exe`
+//! never flashes a black console window. When invoked from a terminal with diagnostic flags
+//! (`--help`, `--version`, `--smoke-test`, `--sim`, `--check`), `AttachConsole(-1)` re-binds
+//! the parent shell's stdout/stderr before running headless CLI commands and exiting early.
+
 #[cfg(windows)]
 fn attach_parent_console_if_needed() {
     const STD_OUTPUT_HANDLE: u32 = 0xFFFF_FFF5; // (DWORD)-11

@@ -1,4 +1,14 @@
 //! Geodesic math & coordinate transforms (WGS-84 / GCJ-02 / BD-09, Haversine, bearing, pace helpers).
+//!
+//! # 全局坐标系不变量（严禁混用，混用会产生 500~800m 偏移）
+//! - 内部内存状态、轨迹模型（`Track` / `RouteDocument`）、路网图（`RoadGraph`）及断点持久化 JSON
+//!   **100% 统一使用 `WGS-84`**。
+//! - `GCJ-02` 仅用于国内地图瓦片渲染/拾取边界与 `.campus.json` / `track.json` 导入导出转换边界。
+//! - `BD-09` 仅用于 MuMu12 网关定位注入边界（`WGS-84 -> GCJ-02 -> BD-09`）。
+//!
+//! # 配速硬物理边界
+//! - 全局拟人配速硬限幅为 `3'30"/km ~ 10'30"/km`（即 `210 ~ 630 s/km`），
+//!   底层速度夹紧在 `[MIN_SPEED_MS, MAX_SPEED_MS]`（`1.0 ~ 5.5 m/s`）以防止异常瞬移或零速除零。
 
 use serde::{Deserialize, Serialize};
 use std::f64::consts::PI;

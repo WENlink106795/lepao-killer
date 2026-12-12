@@ -1,3 +1,8 @@
+/**
+ * Onboarding quick-start guide modal and contextual action prompt modal
+ * (empty route, offline cruise, and live provisioning log viewer).
+ */
+
 import { useState } from 'react';
 import {
   AlertTriangle,

@@ -1,3 +1,9 @@
+/**
+ * Frontend TypeScript domain types matching `app_core::dto` 1:1 `camelCase` JSON schemas.
+ * Coordinate contract: `LatLon` / `lat` / `lon` are `WGS-84` by default; `GCJ-02` fields
+ * are explicitly suffixed (`gcjLat`, `gcjLon`, `currentGcj`).
+ */
+
 export type NavTab = 'plan' | 'run' | 'system';
 
 export type AccentId =

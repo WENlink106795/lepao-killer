@@ -1,3 +1,8 @@
+/**
+ * Frameless Tauri window title bar with MuMu12 status pill, simulation toggle,
+ * 8-accent theme picker, dark/light mode switch, and window controls.
+ */
+
 import { useEffect, useRef, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import {

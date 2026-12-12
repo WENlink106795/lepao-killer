@@ -1,3 +1,8 @@
+/**
+ * Global non-blocking hover tooltip overlay with optional cursor-hiding on dwell.
+ * Automatically migrates native `title` attributes to `data-tip` to avoid OS popup overlap.
+ */
+
 import { useEffect, useRef, useState } from 'react';
 
 interface HoverTipOverlayProps {
