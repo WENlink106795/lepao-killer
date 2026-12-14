@@ -30,6 +30,7 @@ interface LandmarksSectionProps {
   currentPos: LatLon;
   pickSpotMode: boolean;
   pickedSpotPos: { pt: LatLon; seq: number } | null;
+  teleportLocked?: boolean;
   onFocusPoint: (pt: LatLon, label?: string, zoom?: number) => void;
   onSetStartHere: (pt: LatLon, moveCurrent: boolean) => void;
   onTogglePickSpotMode: (active: boolean) => void;
@@ -45,6 +46,7 @@ export function LandmarksSection({
   currentPos,
   pickSpotMode,
   pickedSpotPos,
+  teleportLocked = false,
   onFocusPoint,
   onSetStartHere,
   onTogglePickSpotMode,
@@ -114,9 +116,16 @@ export function LandmarksSection({
                 <button
                   type="button"
                   className="landmark-chip"
-                  title={`${lm.name}${lm.note ? ` · ${lm.note}` : ''}（单击定位，双击设为起点）`}
+                  title={
+                    teleportLocked
+                      ? `${lm.name}${lm.note ? ` · ${lm.note}` : ''}（单击定位，巡航中不可瞬移）`
+                      : `${lm.name}${lm.note ? ` · ${lm.note}` : ''}（单击定位，双击设为起点）`
+                  }
                   onClick={() => onFocusPoint({ lat: lm.lat, lon: lm.lon }, lm.name)}
-                  onDoubleClick={() => onSetStartHere({ lat: lm.lat, lon: lm.lon }, true)}
+                  onDoubleClick={() => {
+                    if (teleportLocked) onFocusPoint({ lat: lm.lat, lon: lm.lon }, lm.name);
+                    else onSetStartHere({ lat: lm.lat, lon: lm.lon }, true);
+                  }}
                 >
                   <span className="landmark-chip-name">{lm.name}</span>
                   <span className="landmark-chip-cat">{CAT_LABEL[lm.category] ?? lm.category}</span>
@@ -206,14 +215,28 @@ export function LandmarksSection({
               <button
                 type="button"
                 style={{ flex: 1, textAlign: 'left', minWidth: 0 }}
-                title={`${fav.name} (${fav.lat.toFixed(5)}, ${fav.lon.toFixed(5)}) — 单击定位，双击设为起点`}
+                title={
+                  teleportLocked
+                    ? `${fav.name} (${fav.lat.toFixed(5)}, ${fav.lon.toFixed(5)}) — 单击定位，巡航中不可瞬移`
+                    : `${fav.name} (${fav.lat.toFixed(5)}, ${fav.lon.toFixed(5)}) — 单击定位，双击设为起点`
+                }
                 onClick={() => onFocusPoint({ lat: fav.lat, lon: fav.lon }, fav.name)}
-                onDoubleClick={() => onSetStartHere({ lat: fav.lat, lon: fav.lon }, true)}
+                onDoubleClick={() => {
+                  if (teleportLocked) onFocusPoint({ lat: fav.lat, lon: fav.lon }, fav.name);
+                  else onSetStartHere({ lat: fav.lat, lon: fav.lon }, true);
+                }}
               >
                 <div style={{ fontSize: '0.71rem', fontWeight: 550, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{fav.name}</div>
                 <div className="custom-spot-meta">{fav.lat.toFixed(5)}, {fav.lon.toFixed(5)}</div>
               </button>
-              <button type="button" className="icon-btn" style={{ width: 22, height: 22 }} title="设为起点并瞬移到此" onClick={() => onSetStartHere({ lat: fav.lat, lon: fav.lon }, true)}>
+              <button
+                type="button"
+                className="icon-btn"
+                style={{ width: 22, height: 22 }}
+                disabled={teleportLocked}
+                title={teleportLocked ? '巡航中不可瞬移，请先按 Space 暂停' : '设为起点并瞬移到此'}
+                onClick={() => onSetStartHere({ lat: fav.lat, lon: fav.lon }, true)}
+              >
                 <Crosshair size={11} />
               </button>
               <button type="button" className="icon-btn" style={{ width: 22, height: 22 }} title="编辑名称与坐标" onClick={() => openEditForm(fav)}>

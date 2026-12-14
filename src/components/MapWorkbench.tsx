@@ -66,6 +66,7 @@ interface MapWorkbenchProps {
   focusRequest: { target: LatLon; zoom?: number; seq: number } | null;
   locatingGps?: boolean;
   pickSpotMode?: boolean;
+  teleportLocked?: boolean;
   onLocateUserGps: () => void;
   onPickSpotPos?: (pt: LatLon) => void;
   onCancelPickSpot?: () => void;
@@ -90,7 +91,7 @@ export function MapWorkbench(props: MapWorkbenchProps) {
     activeTab, campus, favorites, route, startPos, currentPos, isMoving, headingDeg,
     trail, rejoinGuide, checkpoints, simMode, startConfirmed, hasResumableProgress,
     mapLayer, showRoads, followRunner, tileStats, roadSummary, focusRequest,
-    locatingGps = false, pickSpotMode = false,
+    locatingGps = false, pickSpotMode = false, teleportLocked = false,
   } = props;
 
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -427,6 +428,7 @@ export function MapWorkbench(props: MapWorkbenchProps) {
         refreshingRoads={refreshingRoads}
         pickStartMode={pickStartMode}
         pickSpotMode={pickSpotMode}
+        teleportLocked={teleportLocked}
         activeTab={activeTab}
         zoom={zoom}
         tileStats={tileStats}
@@ -461,6 +463,7 @@ export function MapWorkbench(props: MapWorkbenchProps) {
           <StartGuideBar
             locatingGps={locatingGps}
             pickStartMode={pickStartMode}
+            teleportLocked={teleportLocked}
             startPos={startPos}
             onLocate={() => { setPickStartMode(false); props.onLocateUserGps(); }}
             onTogglePickStart={() => setPickStartMode((v) => !v)}
@@ -472,6 +475,7 @@ export function MapWorkbench(props: MapWorkbenchProps) {
         {contextMenu && (
           <MapContextMenu
             menu={contextMenu}
+            teleportLocked={teleportLocked}
             onSetStart={(pt) => { setContextMenu(null); setPickStartMode(false); props.onPickStartPos(pt); }}
             onAddPoint={(pt) => { setContextMenu(null); props.onAddPoint(pt); }}
             onPickSpot={props.onPickSpotPos ? (pt) => { setContextMenu(null); props.onPickSpotPos!(pt); } : undefined}

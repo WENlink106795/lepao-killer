@@ -28,6 +28,7 @@ interface MapToolbarProps {
   refreshingRoads: boolean;
   pickStartMode: boolean;
   pickSpotMode: boolean;
+  teleportLocked?: boolean;
   activeTab: NavTab;
   zoom: number;
   tileStats: TileStats;
@@ -94,9 +95,14 @@ export function MapToolbar(props: MapToolbarProps) {
         <button
           type="button"
           className={`btn btn-xs ${props.pickStartMode ? 'btn-primary' : 'btn-secondary'}`}
+          disabled={props.teleportLocked}
           onClick={props.onTogglePickStart}
           data-tip-title="地图点选起跑点"
-          data-tip="开启后在地图任意位置点一下左键，即可将该处设为新的起跑点并将虚拟定位瞬移过去（也可随时右键地图设起点）。"
+          data-tip={
+            props.teleportLocked
+              ? '巡航中不可瞬移，请先按 Space 暂停'
+              : '开启后在地图任意位置点一下左键，即可将该处设为新的起跑点并将虚拟定位瞬移过去（也可随时右键地图设起点）。'
+          }
           data-tip-kbd="Esc 取消"
         >
           <Crosshair size={11} />
@@ -161,6 +167,7 @@ export function MapToolbar(props: MapToolbarProps) {
 export function StartGuideBar({
   locatingGps,
   pickStartMode,
+  teleportLocked = false,
   startPos,
   onLocate,
   onTogglePickStart,
@@ -169,6 +176,7 @@ export function StartGuideBar({
 }: {
   locatingGps: boolean;
   pickStartMode: boolean;
+  teleportLocked?: boolean;
   startPos: LatLon;
   onLocate: () => void;
   onTogglePickStart: () => void;
@@ -185,11 +193,27 @@ export function StartGuideBar({
         {locatingGps ? <Loader2 size={11} className="spin" /> : <Navigation size={11} />}
         {locatingGps ? '定位中...' : 'GPS 定位'}
       </button>
-      <button type="button" className={`btn btn-xs ${pickStartMode ? 'btn-soft' : 'btn-secondary'}`} onClick={onTogglePickStart}>
+      <button
+        type="button"
+        className={`btn btn-xs ${pickStartMode ? 'btn-soft' : 'btn-secondary'}`}
+        disabled={teleportLocked}
+        onClick={onTogglePickStart}
+        title={teleportLocked ? '巡航中不可瞬移，请先按 Space 暂停' : undefined}
+      >
         <Crosshair size={11} />
         {pickStartMode ? '请点击地图' : '点选起点'}
       </button>
-      <button type="button" className="btn btn-secondary btn-xs" onClick={onConfirmHere} title={`使用当前候选点 (${startPos.lat.toFixed(5)}, ${startPos.lon.toFixed(5)})`}>
+      <button
+        type="button"
+        className="btn btn-secondary btn-xs"
+        disabled={teleportLocked}
+        onClick={onConfirmHere}
+        title={
+          teleportLocked
+            ? '巡航中不可瞬移，请先按 Space 暂停'
+            : `使用当前候选点 (${startPos.lat.toFixed(5)}, ${startPos.lon.toFixed(5)})`
+        }
+      >
         <LocateFixed size={11} />
         用此处起步
       </button>
@@ -205,12 +229,14 @@ export function StartGuideBar({
 /** Right-click context menu on the map canvas. */
 export function MapContextMenu({
   menu,
+  teleportLocked = false,
   onSetStart,
   onAddPoint,
   onPickSpot,
   onCopyCoords,
 }: {
   menu: { x: number; y: number; pt: LatLon };
+  teleportLocked?: boolean;
   onSetStart: (pt: LatLon) => void;
   onAddPoint: (pt: LatLon) => void;
   onPickSpot?: (pt: LatLon) => void;
@@ -221,7 +247,14 @@ export function MapContextMenu({
       <div className="map-context-coord tabular-nums">
         {menu.pt.lat.toFixed(6)}, {menu.pt.lon.toFixed(6)}
       </div>
-      <button type="button" className="map-context-item" onClick={() => onSetStart(menu.pt)}>
+      <button
+        type="button"
+        className="map-context-item"
+        disabled={teleportLocked}
+        style={teleportLocked ? { opacity: 0.45, cursor: 'not-allowed' } : undefined}
+        title={teleportLocked ? '巡航中不可瞬移，请先按 Space 暂停' : undefined}
+        onClick={() => onSetStart(menu.pt)}
+      >
         <Crosshair size={13} />
         设为起跑点并瞬移到此
       </button>

@@ -7,7 +7,9 @@
 
 import { useCallback, type Dispatch, type SetStateAction } from 'react';
 import { api } from '../api';
+import type { ConfirmRequest } from '../components/ConfirmModal';
 import type { ContextualPromptKind } from '../components/GuideModal';
+import { teleportVerdict } from '../runState';
 import type {
   AppState,
   LatLon,
@@ -19,6 +21,7 @@ import type {
 } from '../types';
 
 export type ToastLevel = 'success' | 'warn' | 'danger' | 'info';
+export type ToastAction = { label: string; onClick: () => void };
 
 /** Formats unknown Tauri/JS errors into a concise user-facing string. */
 export function formatErr(err: unknown, fallback = '操作失败'): string {
@@ -42,7 +45,8 @@ interface UseWorkbenchActionsParams {
   setContextPrompt: Dispatch<SetStateAction<ContextualPromptKind | null>>;
   reconnecting: boolean;
   locatingGps: boolean;
-  showToast: (level: ToastLevel, message: string) => void;
+  showToast: (level: ToastLevel, message: string, opts?: { action?: ToastAction; durationMs?: number }) => void;
+  requestConfirm: (req: ConfirmRequest) => void;
   requestFocus: (target: LatLon, zoom?: number) => void;
 }
 
@@ -59,6 +63,7 @@ export function useWorkbenchActions({
   reconnecting,
   locatingGps,
   showToast,
+  requestConfirm,
   requestFocus,
 }: UseWorkbenchActionsParams) {
   const applyRoute = useCallback((route: RouteState) => {
@@ -90,6 +95,33 @@ export function useWorkbenchActions({
       }, '保存界面偏好失败');
     },
     [runIpc, setApp]
+  );
+
+  /**
+   * 所有会移动模拟器 GPS 的操作都必须经过这里。
+   * label 用于确认文案，例如「把起点设到这里并瞬移过去」。
+   */
+  const guardTeleport = useCallback(
+    (label: string, action: () => void) => {
+      if (!app) return;
+      const verdict = teleportVerdict(app.tick);
+      if (verdict === 'blocked') {
+        showToast('warn', '巡航中禁止瞬移，请先按 Space 暂停后再操作');
+        return;
+      }
+      if (verdict === 'confirm') {
+        requestConfirm({
+          title: '确认瞬移？',
+          message: `当前已跑 ${app.tick.distanceKm.toFixed(2)} km 并保存了断点。瞬移会让跑步 App 记录到一次位置跳变，可能导致本次成绩无效。确定要${label}吗？`,
+          confirmText: '仍然瞬移',
+          danger: true,
+          onConfirm: action,
+        });
+        return;
+      }
+      action();
+    },
+    [app, showToast, requestConfirm]
   );
 
   const commitStartPosition = useCallback(
@@ -301,6 +333,7 @@ export function useWorkbenchActions({
     applyTick,
     runIpc,
     updateUiPrefs,
+    guardTeleport,
     commitStartPosition,
     handleReadMumuGps,
     handleLocateUserGps,

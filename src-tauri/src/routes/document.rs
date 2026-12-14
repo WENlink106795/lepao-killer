@@ -329,6 +329,22 @@ impl RouteDocument {
         self.invalidate_derived();
     }
 
+    /// 清空全部控制点并切回折线模式，只压入一次撤销快照（一次 Ctrl+Z 能完整恢复，包括 6 点操场模式）。
+    pub fn clear_to_polyline(&mut self) {
+        if self.waypoints.is_empty()
+            && self.snapped_points.is_none()
+            && self.mode == RouteMode::Polyline
+        {
+            return;
+        }
+        self.push_undo_snapshot();
+        self.mode = RouteMode::Polyline;
+        self.waypoints.clear();
+        self.segment_snap.clear();
+        self.sync_segment_snap();
+        self.invalidate_derived();
+    }
+
     /// Change route mode (`Polyline` vs `Stadium`).
     pub fn set_mode(&mut self, mode: RouteMode) {
         if mode != self.mode {

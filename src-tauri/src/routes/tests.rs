@@ -168,3 +168,24 @@ fn test_route_document_insert_move_remove_pop_and_apply_snap() {
     assert!(doc.pop_point().is_some());
     assert_eq!(doc.waypoints.len(), 1);
 }
+
+#[test]
+fn clear_to_polyline_single_undo_restores_stadium() {
+    let mut doc = RouteDocument::new(
+        synthetic_beijing_anchors(),
+        RouteMode::Stadium,
+        LoopType::Closed,
+        true,
+        true,
+    );
+    assert_eq!(doc.mode, RouteMode::Stadium);
+    assert_eq!(doc.waypoints.len(), 6);
+
+    doc.clear_to_polyline();
+    assert!(doc.waypoints.is_empty());
+    assert_eq!(doc.mode, RouteMode::Polyline);
+
+    assert!(doc.undo());
+    assert_eq!(doc.mode, RouteMode::Stadium);
+    assert_eq!(doc.waypoints.len(), 6);
+}

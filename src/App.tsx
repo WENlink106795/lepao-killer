@@ -6,6 +6,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api';
+import { ConfirmModal, type ConfirmRequest } from './components/ConfirmModal';
 import {
   ContextualPromptModal,
   GuideModal,
@@ -17,7 +18,8 @@ import { MapWorkbench } from './components/MapWorkbench';
 import { RightRail } from './components/RightRail';
 import { TitleBar } from './components/TitleBar';
 import { useKeyboardControls } from './hooks/useKeyboardControls';
-import { formatErr, useWorkbenchActions } from './hooks/useWorkbenchActions';
+import { formatErr, useWorkbenchActions, type ToastAction } from './hooks/useWorkbenchActions';
+import { hasResumableProgress } from './runState';
 import type { AccentId, AppState, LatLon, MapLayerId, NavTab, PreflightReport } from './types';
 
 function readStorageFlag(key: string, defaultVal: boolean): boolean {
@@ -41,8 +43,15 @@ export default function App() {
   const [pickSpotMode, setPickSpotMode] = useState(false);
   const [pickedSpotPos, setPickedSpotPos] = useState<{ pt: LatLon; seq: number } | null>(null);
   const pickedSpotSeqRef = useRef(0);
-  const [toast, setToast] = useState<{ level: 'success' | 'warn' | 'danger' | 'info'; message: string } | null>(null);
+  const [toast, setToast] = useState<{
+    level: 'success' | 'warn' | 'danger' | 'info';
+    message: string;
+    action?: ToastAction;
+  } | null>(null);
   const toastTimerRef = useRef<number | undefined>(undefined);
+  const [confirmReq, setConfirmReq] = useState<ConfirmRequest | null>(null);
+  const [pendingPresetDeletes, setPendingPresetDeletes] = useState<Set<string>>(() => new Set());
+  const presetDeleteTimers = useRef<Map<string, number>>(new Map());
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [hideCursorOnTip, setHideCursorOnTip] = useState<boolean>(() => readStorageFlag('sotto.hideCursorOnTip', true));
   const [guideOpen, setGuideOpen] = useState<boolean>(() => !readStorageFlag('sotto.guideSeen.v122', false));
@@ -50,13 +59,32 @@ export default function App() {
   const [focusRequest, setFocusRequest] = useState<{ target: LatLon; zoom?: number; seq: number } | null>(null);
   const focusSeqRef = useRef(0);
 
-  const showToast = useCallback((level: 'success' | 'warn' | 'danger' | 'info', message: string) => {
-    setToast({ level, message });
-    if (toastTimerRef.current !== undefined) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(null), 4500);
+  const showToast = useCallback(
+    (
+      level: 'success' | 'warn' | 'danger' | 'info',
+      message: string,
+      opts?: { action?: ToastAction; durationMs?: number }
+    ) => {
+      setToast({ level, message, action: opts?.action });
+      if (toastTimerRef.current !== undefined) window.clearTimeout(toastTimerRef.current);
+      const durationMs = opts?.durationMs ?? (opts?.action ? 6000 : 4500);
+      toastTimerRef.current = window.setTimeout(() => setToast(null), durationMs);
+    },
+    []
+  );
+
+  const requestConfirm = useCallback((req: ConfirmRequest) => {
+    setConfirmReq(req);
   }, []);
 
-  useEffect(() => () => { if (toastTimerRef.current !== undefined) window.clearTimeout(toastTimerRef.current); }, []);
+  useEffect(() => () => {
+    if (toastTimerRef.current !== undefined) window.clearTimeout(toastTimerRef.current);
+    // 组件卸载时清掉尚未到期的预设删除计时器（未落盘的延迟删除视为取消，避免退出时误删）
+    for (const timer of presetDeleteTimers.current.values()) {
+      window.clearTimeout(timer);
+    }
+    presetDeleteTimers.current.clear();
+  }, []);
 
   const requestFocus = useCallback((target: LatLon, zoom?: number) => {
     focusSeqRef.current += 1;
@@ -70,7 +98,7 @@ export default function App() {
         const state = await api.get_app_state();
         if (!mounted) return;
         setApp(state);
-        const hasResume = state.tick.hasCheckpoint || state.tick.distanceKm * 1000 > 5 || Boolean(state.tick.rejoinGuide?.active);
+        const hasResume = hasResumableProgress(state.tick);
         if (state.route.waypoints.length > 0 || hasResume) setStartConfirmed(true);
         requestFocus(hasResume ? state.tick.currentPos : state.startPos);
       } catch (err: unknown) {
@@ -118,8 +146,60 @@ export default function App() {
     reconnecting,
     locatingGps,
     showToast,
+    requestConfirm,
     requestFocus,
   });
+
+  const handleGuardedLocateUserGps = useCallback(() => {
+    if (app?.tick.mumu.connected) {
+      actions.guardTeleport('用 GPS 定位并同步到模拟器', actions.handleLocateUserGps);
+    } else {
+      actions.handleLocateUserGps();
+    }
+  }, [app?.tick.mumu.connected, actions.guardTeleport, actions.handleLocateUserGps]);
+
+  const handleDeletePreset = useCallback((path: string) => {
+    if (presetDeleteTimers.current.has(path)) return;
+    const presetName = app?.presets.find((p) => p.path === path)?.name ?? '未命名预设';
+    setPendingPresetDeletes((prev) => {
+      const next = new Set(prev);
+      next.add(path);
+      return next;
+    });
+
+    const timer = window.setTimeout(() => {
+      presetDeleteTimers.current.delete(path);
+      void actions.runIpc(async () => {
+        const presets = await api.route_delete_preset({ path });
+        setApp((prev) => (prev ? { ...prev, presets } : prev));
+      }, '删除预设路线失败').finally(() => {
+        setPendingPresetDeletes((prev) => {
+          const next = new Set(prev);
+          next.delete(path);
+          return next;
+        });
+      });
+    }, 6000);
+    presetDeleteTimers.current.set(path, timer);
+
+    showToast('info', `已删除预设「${presetName}」`, {
+      action: {
+        label: '撤销',
+        onClick: () => {
+          const pendingTimer = presetDeleteTimers.current.get(path);
+          if (pendingTimer !== undefined) {
+            window.clearTimeout(pendingTimer);
+            presetDeleteTimers.current.delete(path);
+          }
+          setPendingPresetDeletes((prev) => {
+            const next = new Set(prev);
+            next.delete(path);
+            return next;
+          });
+        },
+      },
+    });
+  }, [app?.presets, actions.runIpc, showToast]);
 
   const handleToggleHideCursorOnTip = useCallback((next: boolean) => {
     setHideCursorOnTip(next);
@@ -154,8 +234,9 @@ export default function App() {
     );
   }
 
-  const hasResumableProgress =
-    app.tick.hasCheckpoint || app.tick.distanceKm * 1000 > 5 || Boolean(app.tick.rejoinGuide?.active);
+  const resumable = hasResumableProgress(app.tick);
+  const teleportLocked = app.tick.running;
+  const visiblePresets = app.presets.filter((p) => !pendingPresetDeletes.has(p.path));
 
   return (
     <div className="app-root">
@@ -179,17 +260,24 @@ export default function App() {
           activeTab={activeTab}
           campus={app.campus}
           favorites={app.favorites}
-          presets={app.presets}
+          presets={visiblePresets}
           route={app.route}
           currentPos={app.tick.currentPos}
           amapKey={app.uiPrefs.amapKey}
           locatingGps={locatingGps}
           pickSpotMode={pickSpotMode}
           pickedSpotPos={pickedSpotPos}
+          teleportLocked={teleportLocked}
           onChangeTab={setActiveTab}
           onFocusPoint={(pt, _label, zoom) => requestFocus(pt, zoom)}
-          onSetStartHere={actions.commitStartPosition}
-          onLocateUserGps={actions.handleLocateUserGps}
+          onSetStartHere={(pt, moveCurrent) => {
+            if (moveCurrent) {
+              actions.guardTeleport('把起点设到这里并瞬移过去', () => actions.commitStartPosition(pt, true));
+            } else {
+              actions.commitStartPosition(pt, false);
+            }
+          }}
+          onLocateUserGps={handleGuardedLocateUserGps}
           onReadMumuGps={actions.handleReadMumuGps}
           onTogglePickSpotMode={setPickSpotMode}
           onAddFavorite={(name, pt) => void actions.runIpc(async () => {
@@ -223,11 +311,7 @@ export default function App() {
             if (r.waypoints[0]) requestFocus(r.waypoints[0]);
             showToast('success', `已载入预设路线（${r.waypoints.length} 个控制点）`);
           }, '载入预设路线失败')}
-          onDeletePreset={(path) => void actions.runIpc(async () => {
-            const presets = await api.route_delete_preset({ path });
-            setApp((prev) => (prev ? { ...prev, presets } : prev));
-            showToast('info', '已删除预设路线');
-          }, '删除预设路线失败')}
+          onDeletePreset={handleDeletePreset}
           onToggleSegSnap={(segIdx) => void actions.runIpc(async () => actions.applyRoute(await api.route_toggle_segment_snap({ segIdx })), '切换路段吸附模式失败')}
           onRemoveWaypoint={(index) => void actions.runIpc(async () => actions.applyRoute(await api.route_remove_point({ index })), '删除控制点失败')}
           onUndo={actions.handleUndo}
@@ -248,7 +332,7 @@ export default function App() {
           checkpoints={app.tick.checkpoints}
           simMode={app.tick.simMode}
           startConfirmed={startConfirmed}
-          hasResumableProgress={hasResumableProgress}
+          hasResumableProgress={resumable}
           mapLayer={app.uiPrefs.mapLayer}
           showRoads={app.uiPrefs.showRoads}
           followRunner={app.uiPrefs.followRunner}
@@ -257,7 +341,8 @@ export default function App() {
           focusRequest={focusRequest}
           locatingGps={locatingGps}
           pickSpotMode={pickSpotMode}
-          onLocateUserGps={actions.handleLocateUserGps}
+          teleportLocked={teleportLocked}
+          onLocateUserGps={handleGuardedLocateUserGps}
           onPickSpotPos={(pt) => {
             pickedSpotSeqRef.current += 1;
             setPickedSpotPos({ pt, seq: pickedSpotSeqRef.current });
@@ -282,8 +367,8 @@ export default function App() {
             const count = await api.retry_failed_tiles();
             showToast('info', count > 0 ? `已触发重试 ${count} 张失败瓦片` : '当前无失败瓦片需要重试');
           }, '重试地图瓦片失败')}
-          onConfirmStartHere={() => actions.commitStartPosition(app.startPos, true)}
-          onPickStartPos={(pt) => actions.commitStartPosition(pt, true)}
+          onConfirmStartHere={() => actions.guardTeleport('把起点设到这里并瞬移过去', () => actions.commitStartPosition(app.startPos, true))}
+          onPickStartPos={(pt) => actions.guardTeleport('把起点设到这里并瞬移过去', () => actions.commitStartPosition(pt, true))}
           onAddPoint={(pt) => {
             setStartConfirmed(true);
             void actions.runIpc(async () => actions.applyRoute(await api.route_add_point(pt)), '添加控制点失败');
@@ -302,6 +387,7 @@ export default function App() {
           hideCursorOnTip={hideCursorOnTip}
           preflight={preflight}
           busyAction={busyAction}
+          teleportLocked={teleportLocked}
           onToggleHideCursorOnTip={handleToggleHideCursorOnTip}
           onOpenGuide={() => setGuideOpen(true)}
           onEmergencyStop={actions.handleEmergencyStop}
@@ -312,7 +398,19 @@ export default function App() {
             showToast('success', `已完成在线贴路重算（${r.snapSource}）`);
           }, '在线吸附失败')}
           onLoadStadium6={actions.handleLoadStadium6}
-          onClearRoute={() => void actions.runIpc(async () => { actions.applyRoute(await api.route_clear()); showToast('info', '已清空全部控制点'); }, '清空控制点失败')}
+          onClearRoute={() => {
+            const n = app.route.waypoints.length;
+            if (n === 0) {
+              showToast('info', '当前没有控制点');
+              return;
+            }
+            void actions.runIpc(async () => {
+              actions.applyRoute(await api.route_clear());
+              showToast('info', `已清空 ${n} 个控制点`, {
+                action: { label: '撤销', onClick: actions.handleUndo },
+              });
+            }, '清空控制点失败');
+          }}
           onImportRoute={() => void actions.runIpc(async () => {
             const r = await api.route_import_dialog();
             if (!r) return;
@@ -324,12 +422,14 @@ export default function App() {
           onExportRoute={() => void actions.runIpc(async () => { const p = await api.route_export_dialog(); if (p) showToast('success', `已导出轨迹至 ${p}`); }, '导出轨迹失败')}
           onStartCruise={actions.handleStartCruise}
           onClearCheckpoint={() => void actions.runIpc(async () => { actions.applyTick(await api.clear_run_checkpoint()); showToast('info', '已清除历史断点存档'); }, '清除断点失败')}
-          onTeleportToStart={() => void actions.runIpc(async () => {
-            const tick = await api.teleport_to_start();
-            actions.applyTick(tick);
-            requestFocus(tick.currentPos);
-            showToast(tick.mumu.connected ? 'success' : 'info', tick.mumu.connected ? '已将模拟器定位传送回起跑点' : tick.simMode ? '仿真演练：已将虚拟跑者传送回起跑点' : '当前未连接 MuMu12，已在本地地图重置定位至起跑点');
-          }, '传送至起跑点失败')}
+          onTeleportToStart={() => actions.guardTeleport('传送回起跑点', () => {
+            void actions.runIpc(async () => {
+              const tick = await api.teleport_to_start();
+              actions.applyTick(tick);
+              requestFocus(tick.currentPos);
+              showToast(tick.mumu.connected ? 'success' : 'info', tick.mumu.connected ? '已将模拟器定位传送回起跑点' : tick.simMode ? '仿真演练：已将虚拟跑者传送回起跑点' : '当前未连接 MuMu12，已在本地地图重置定位至起跑点');
+            }, '传送至起跑点失败');
+          })}
           onClearTrail={() => void actions.runIpc(async () => { actions.applyTick(await api.clear_trail()); showToast('info', '已清除绿色轨迹痕迹'); }, '清除轨迹痕迹失败')}
           onUpdatePaceConfig={actions.handleUpdatePaceConfig}
           onSetSpeedOverride={(speedMs) => void actions.runIpc(async () => {
@@ -353,7 +453,7 @@ export default function App() {
             const nextState = await api.import_campus_dialog();
             if (!nextState) return;
             setApp(nextState);
-            const hasResume = nextState.tick.hasCheckpoint || nextState.tick.distanceKm * 1000 > 5 || Boolean(nextState.tick.rejoinGuide?.active);
+            const hasResume = hasResumableProgress(nextState.tick);
             setStartConfirmed(nextState.route.waypoints.length > 0 || hasResume);
             requestFocus(hasResume ? nextState.tick.currentPos : nextState.startPos);
             showToast('success', `已导入校区配置「${nextState.campus.campusName}」`);
@@ -416,14 +516,40 @@ export default function App() {
 
       <HoverTipOverlay hideCursorOnTip={hideCursorOnTip} />
 
+      <ConfirmModal request={confirmReq} onClose={() => setConfirmReq(null)} />
+
       {toast && (
         <div
           className={`sotto-toast ${toast.level === 'success' ? 'is-success' : toast.level === 'warn' ? 'is-warn' : toast.level === 'danger' ? 'is-danger' : ''}`}
           role="status"
-          onClick={() => setToast(null)}
+          onClick={() => {
+            if (toastTimerRef.current !== undefined) {
+              window.clearTimeout(toastTimerRef.current);
+              toastTimerRef.current = undefined;
+            }
+            setToast(null);
+          }}
           style={{ cursor: 'pointer' }}
         >
           <span>{toast.message}</span>
+          {toast.action && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-xs"
+              onClick={(e) => {
+                e.stopPropagation();
+                const act = toast.action;
+                if (toastTimerRef.current !== undefined) {
+                  window.clearTimeout(toastTimerRef.current);
+                  toastTimerRef.current = undefined;
+                }
+                setToast(null);
+                act?.onClick();
+              }}
+            >
+              {toast.action.label}
+            </button>
+          )}
         </div>
       )}
     </div>

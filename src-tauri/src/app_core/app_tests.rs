@@ -1,5 +1,6 @@
 //! Unit tests for `app_core` DTO contracts, checkpoint recovery, and IP geolocation parsing.
 
+use super::cmd_places::teleport_blocked_reason;
 use super::cmd_route::apply_route_load_stadium6;
 use super::dto::*;
 use super::ip_geo::{parse_ip_sb_geoip_json, parse_ipwho_geoip_json, parse_pconline_geoip_bytes};
@@ -337,4 +338,10 @@ fn parse_pconline_gbk_bytes_decodes_chinese_province_and_city() {
     let (pro, city) = parse_pconline_geoip_bytes(&gbk_json).expect("decode GBK pconline JSON");
     assert_eq!(pro, "湖北省");
     assert_eq!(city, "武汉市");
+}
+
+#[test]
+fn teleport_blocked_only_while_running() {
+    assert!(teleport_blocked_reason(true).is_some());
+    assert!(teleport_blocked_reason(false).is_none());
 }

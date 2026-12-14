@@ -3,7 +3,7 @@
  * collapsible activity log drawer, and restart confirmation modal.
  */
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -11,7 +11,6 @@ import {
   ChevronUp,
   Download,
   OctagonAlert,
-  Play,
   RotateCcw,
   ShieldCheck,
   Sparkles,
@@ -19,6 +18,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { formatDuration } from '../api';
+import { hasResumableProgress, parseTargetKm } from '../runState';
 import type {
   AppState,
   LoopType,
@@ -27,8 +27,69 @@ import type {
   PreflightReport,
   RouteMode,
 } from '../types';
+import { CruisePrimaryButton } from './rail/CruisePrimaryButton';
 import { PaceConfigSection } from './rail/PaceConfigSection';
 import { ProvisionSection } from './rail/ProvisionSection';
+
+function TargetKmInput({ value, onCommit }: { value: number; onCommit: (km: number) => void }) {
+  const [draft, setDraft] = useState(String(value));
+  const [error, setError] = useState<string | null>(null);
+  const skipBlurRef = useRef(false);
+
+  useEffect(() => {
+    setDraft(String(value));
+  }, [value]);
+
+  const commit = () => {
+    const r = parseTargetKm(draft);
+    if (!r.ok) {
+      setError(r.error);
+      setDraft(String(value));
+      return;
+    }
+    setError(null);
+    setDraft(String(r.value));
+    if (r.value !== value) onCommit(r.value);
+  };
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 3 }}>
+      <input
+        type="text"
+        inputMode="decimal"
+        className="input mono tabular-nums"
+        style={{ width: 88, textAlign: 'right' }}
+        value={draft}
+        onChange={(e) => {
+          setDraft(e.target.value);
+          if (error) setError(null);
+        }}
+        onBlur={() => {
+          if (skipBlurRef.current) {
+            skipBlurRef.current = false;
+            return;
+          }
+          commit();
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.currentTarget.blur();
+          } else if (e.key === 'Escape') {
+            skipBlurRef.current = true;
+            setDraft(String(value));
+            setError(null);
+            e.currentTarget.blur();
+          }
+        }}
+      />
+      {error && (
+        <span style={{ fontSize: '0.64rem', color: 'var(--danger)', lineHeight: 1.3 }}>
+          {error}
+        </span>
+      )}
+    </div>
+  );
+}
 
 interface RightRailProps {
   activeTab: NavTab;
@@ -37,6 +98,7 @@ interface RightRailProps {
   hideCursorOnTip: boolean;
   preflight: PreflightReport | null;
   busyAction: string | null;
+  teleportLocked?: boolean;
   onToggleHideCursorOnTip: (next: boolean) => void;
   onOpenGuide: () => void;
   onEmergencyStop: () => void;
@@ -80,7 +142,7 @@ interface RightRailProps {
 }
 
 export function RightRail(props: RightRailProps) {
-  const { activeTab, app, followRunner, hideCursorOnTip, preflight, busyAction } = props;
+  const { activeTab, app, followRunner, hideCursorOnTip, preflight, busyAction, teleportLocked = false } = props;
   const { tick, route, paceConfig, campus } = app;
   const [confirmRestartOpen, setConfirmRestartOpen] = useState(false);
   const [logsOpen, setLogsOpen] = useState(true);
@@ -101,8 +163,7 @@ export function RightRail(props: RightRailProps) {
         ? 'is-success'
         : '';
 
-  const hasResumableProgress =
-    tick.hasCheckpoint || tick.distanceKm * 1000 > 5 || Boolean(tick.rejoinGuide?.active);
+  const resumable = hasResumableProgress(tick);
 
   const handleRestartClick = () => {
     if (tick.distanceKm * 1000 > 5 || tick.hasCheckpoint) setConfirmRestartOpen(true);
@@ -153,8 +214,8 @@ export function RightRail(props: RightRailProps) {
           </div>
         </div>
 
-        <button type="button" className="btn btn-danger btn-lg btn-block" onClick={props.onEmergencyStop} data-tip-title="紧急停止并锁定断点" data-tip="立即停止虚拟定位推进与步频脉冲，并将当前进度原子持久化落盘；随后可改画路线并点「继续沿路巡航」原地续跑。" data-tip-kbd="Space">
-          <OctagonAlert size={15} />
+        <button type="button" className="btn btn-danger btn-sm btn-block" onClick={props.onEmergencyStop} data-tip-title="紧急停止并锁定断点" data-tip="立即停止虚拟定位推进与步频脉冲，并将当前进度原子持久化落盘；随后可改画路线并点「继续沿路巡航」原地续跑。" data-tip-kbd="Space">
+          <OctagonAlert size={14} />
           紧急停止 (Space)
         </button>
       </section>
@@ -185,11 +246,7 @@ export function RightRail(props: RightRailProps) {
 
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
               <span style={{ fontSize: '0.73rem', fontWeight: 550 }}>目标里程 (km)</span>
-              <input
-                type="number" step="0.1" min="0.4" max="20" className="input mono tabular-nums" style={{ width: 88, textAlign: 'right' }}
-                value={route.targetKm}
-                onChange={(e) => updateOpts({ targetKm: Math.max(0.4, Math.min(20, Number(e.target.value) || 3.0)) })}
-              />
+              <TargetKmInput value={route.targetKm} onCommit={(km) => updateOpts({ targetKm: km })} />
             </div>
 
             <div className="callout">
@@ -212,35 +269,33 @@ export function RightRail(props: RightRailProps) {
           <section className="rail-card">
             <div className="rail-card-head">
               <span className="rail-card-title">断点巡航控制</span>
-              {hasResumableProgress && <span className="status-pill is-accent" style={{ height: 20, fontSize: '0.62rem' }}>可零瞬移续跑</span>}
+              {resumable && <span className="status-pill is-accent" style={{ height: 20, fontSize: '0.62rem' }}>可零瞬移续跑</span>}
             </div>
 
-            {tick.routeEditedSincePause && hasResumableProgress ? (
+            {tick.routeEditedSincePause && resumable ? (
               <div className="callout is-success">
                 <Sparkles size={14} style={{ flexShrink: 0 }} />
                 <span>轨迹已调整 · 将从当前位置接入新轨迹{tick.rejoinGuide ? `（绿虚线引导 ${tick.rejoinGuide.distanceM.toFixed(1)} m）` : ''}</span>
               </div>
-            ) : hasResumableProgress ? (
+            ) : resumable ? (
               <div className="callout is-accent">
                 <CheckCircle2 size={14} style={{ flexShrink: 0 }} />
                 <span>已保存断点：已跑 {tick.distanceKm.toFixed(2)} km · 点击继续将原地平滑归队，绝不回起点。</span>
               </div>
             ) : null}
 
-            <button
-              type="button" className="btn btn-primary btn-lg btn-block" onClick={() => props.onStartCruise(false)}
-              data-tip-title={hasResumableProgress ? '零瞬移断点续跑' : '开始沿规划路线自动巡航'}
-              data-tip={hasResumableProgress ? '从当前实时停留坐标平滑步行/跑步接入最新轨迹，保留全部已跑里程与打卡记录，绝不瞬移回起点！' : '按设定的拟人随机配速与耦合步频开始沿路线自动巡航（起跑前请确认已在模拟器 App 内点击开始跑步）。'}
-            >
-              <Play size={14} />
-              {hasResumableProgress ? '继续沿路巡航' : '开始沿路巡航'}
-            </button>
+            <CruisePrimaryButton
+              tick={tick}
+              size="lg"
+              onStart={() => props.onStartCruise(false)}
+              onPause={props.onEmergencyStop}
+            />
 
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
-              <button type="button" className="btn btn-secondary btn-sm" onClick={handleRestartClick} data-tip-title="清空当前里程从头开跑" data-tip="将虚拟坐标传回起跑点并重置本次里程（若已有进度会先弹窗二次确认，防止误点）。">
+              <button type="button" className="btn btn-secondary btn-sm" disabled={tick.running} onClick={handleRestartClick} data-tip-title="清空当前里程从头开跑" data-tip={tick.running ? '巡航进行中不可重跑，请先按 Space 暂停' : '将虚拟坐标传回起跑点并重置本次里程（若已有进度会先弹窗二次确认，防止误点）。'}>
                 <RotateCcw size={12} />从起点重跑
               </button>
-              <button type="button" className="btn btn-secondary btn-sm" disabled={!hasResumableProgress} onClick={props.onClearCheckpoint} data-tip-title="清除本地已存断点" data-tip="清除上次未跑完的历史断点存档，下次点击开始将作为全新一次跑步。">
+              <button type="button" className="btn btn-secondary btn-sm" disabled={!resumable} onClick={props.onClearCheckpoint} data-tip-title="清除本地已存断点" data-tip="清除上次未跑完的历史断点存档，下次点击开始将作为全新一次跑步。">
                 <Trash2 size={12} />清除断点
               </button>
             </div>
@@ -248,7 +303,7 @@ export function RightRail(props: RightRailProps) {
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, marginTop: 2 }}>
               <button type="button" className="btn btn-soft btn-xs" onClick={props.onSnapOnline} data-tip-title="在线步行路径精细贴路" data-tip="调用在线步行路网规划接口对当前控制点进行精细贴路重算。">在线吸附</button>
               <button type="button" className="btn btn-soft btn-xs" onClick={props.onLoadStadium6} data-tip-title="一键生成 6 点标准操场跑道" data-tip="在当前起跑点或校区锚点处自动生成 6 个标准 400m 田径场控制点，拖动任意点即可贴合本校操场。">加载6点操场</button>
-              <button type="button" className="btn btn-secondary btn-xs" onClick={props.onTeleportToStart} data-tip-title="起跑前预传送到起点" data-tip="在尚未打开校园跑软件开跑前，先把模拟器 GPS 瞬移到规划好的起跑点（注意：App 已开跑计表中途切勿瞬移）。">传送起点</button>
+              <button type="button" className="btn btn-secondary btn-xs" disabled={teleportLocked} onClick={props.onTeleportToStart} data-tip-title="起跑前预传送到起点" data-tip={teleportLocked ? '巡航中不可瞬移，请先按 Space 暂停' : '在尚未打开校园跑软件开跑前，先把模拟器 GPS 瞬移到规划好的起跑点（注意：App 已开跑计表中途切勿瞬移）。'}>传送起点</button>
               <button type="button" className="btn btn-secondary btn-xs" onClick={props.onClearRoute} data-tip-title="清空画布上所有控制点" data-tip="移除当前绘制的全部控制点以便重新画线（误删可按 Ctrl+Z 撤销）。">清空控制点</button>
               <button type="button" className="btn btn-secondary btn-xs" onClick={props.onImportRoute} data-tip-title="从本地导入 track.json 轨迹" data-tip="导入他人分享或之前备份的 JSON 路线文件（自动识别 WGS-84 / GCJ-02 坐标系）。"><Upload size={11} />导入轨迹</button>
               <button type="button" className="btn btn-secondary btn-xs" onClick={props.onExportRoute} data-tip-title="导出当前路线为 track.json" data-tip="将当前控制点与贴路轨迹导出为标准 JSON 文件，便于备份或分享给同学。"><Download size={11} />导出轨迹</button>
@@ -271,6 +326,7 @@ export function RightRail(props: RightRailProps) {
           onDpadDirection={props.onDpadDirection}
           onDpadStop={props.onDpadStop}
           onPrimaryCruise={() => props.onStartCruise(false)}
+          onPause={props.onEmergencyStop}
           onRestartClick={handleRestartClick}
           onClearTrail={props.onClearTrail}
           onSetSimSpeed={props.onSetSimSpeed}

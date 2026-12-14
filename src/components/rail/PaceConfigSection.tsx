@@ -15,12 +15,12 @@ import {
   ArrowUpLeft,
   ArrowUpRight,
   FlaskConical,
-  Play,
   RotateCcw,
 } from 'lucide-react';
 import { formatPaceFromMin, parsePaceInputMin } from '../../api';
 import type { PaceConfig, PaceStyle, TickState } from '../../types';
 import { PaceSparkline } from '../PaceSparkline';
+import { CruisePrimaryButton } from './CruisePrimaryButton';
 
 const PACE_STYLES: Array<{ id: PaceStyle; label: string }> = [
   { id: 'steady', label: '稳健' },
@@ -48,6 +48,7 @@ interface PaceConfigSectionProps {
   onDpadDirection: (bearingDeg: number) => void;
   onDpadStop: () => void;
   onPrimaryCruise: () => void;
+  onPause: () => void;
   onRestartClick: () => void;
   onClearTrail: () => void;
   onSetSimSpeed: (multiplier: number) => void;
@@ -250,11 +251,13 @@ export function PaceConfigSection(props: PaceConfigSectionProps) {
         </div>
 
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
-          <button type="button" className="btn btn-primary btn-sm" onClick={props.onPrimaryCruise}>
-            <Play size={12} />
-            继续巡航
-          </button>
-          <button type="button" className="btn btn-secondary btn-sm" onClick={props.onRestartClick}>
+          <CruisePrimaryButton
+            tick={tick}
+            size="sm"
+            onStart={props.onPrimaryCruise}
+            onPause={props.onPause}
+          />
+          <button type="button" className="btn btn-secondary btn-sm" disabled={tick.running} onClick={props.onRestartClick} title={tick.running ? '巡航进行中不可重跑，请先按 Space 暂停' : undefined}>
             <RotateCcw size={12} />
             从起点重跑
           </button>

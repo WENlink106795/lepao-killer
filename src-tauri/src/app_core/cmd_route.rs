@@ -99,8 +99,7 @@ pub fn route_redo(state: State<'_, AppState>) -> Result<RouteStateDto, String> {
 #[tauri::command]
 pub fn route_clear(state: State<'_, AppState>) -> Result<RouteStateDto, String> {
     let mut core = state.lock().map_err(|_| "内部状态锁异常".to_string())?;
-    core.route_doc.set_mode(RouteMode::Polyline);
-    core.route_doc.clear();
+    core.route_doc.clear_to_polyline();
     core.rebuild_route_cache(true);
     Ok(core.route_state_dto())
 }

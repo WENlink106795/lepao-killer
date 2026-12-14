@@ -114,6 +114,11 @@ pub async fn search_place(
     .map_err(|e| format!("地名搜索任务异常: {e}"))
 }
 
+/// 巡航进行中拒绝任何会写入模拟器定位的瞬移操作。
+pub(crate) fn teleport_blocked_reason(engine_running: bool) -> Option<&'static str> {
+    engine_running.then_some("巡航中禁止瞬移，请先按 Space 暂停后再操作")
+}
+
 /// Sets the running start position and optionally teleports the runner and MuMu12 there.
 #[tauri::command]
 pub async fn set_start_position(
@@ -128,6 +133,11 @@ pub async fn set_start_position(
 
     let sim_enabled = {
         let core = state.lock().map_err(|_| "内部状态锁异常".to_string())?;
+        if move_current {
+            if let Some(reason) = teleport_blocked_reason(core.engine.is_running()) {
+                return Err(reason.to_string());
+            }
+        }
         core.sim.is_enabled()
     };
 
@@ -425,6 +435,9 @@ pub async fn locate_user_gps(state: State<'_, AppState>) -> Result<LocateGpsResp
     let client_opt = {
         let core = state.lock().map_err(|_| "内部状态锁异常".to_string())?;
         if core.mumu_status.connected {
+            if let Some(reason) = teleport_blocked_reason(core.engine.is_running()) {
+                return Err(reason.to_string());
+            }
             core.mumu_status.build_client()
         } else {
             None
@@ -440,6 +453,9 @@ pub async fn locate_user_gps(state: State<'_, AppState>) -> Result<LocateGpsResp
     let connected_client = {
         let core = state.lock().map_err(|_| "内部状态锁异常".to_string())?;
         if core.mumu_status.connected {
+            if let Some(reason) = teleport_blocked_reason(core.engine.is_running()) {
+                return Err(reason.to_string());
+            }
             core.engine
                 .client()
                 .cloned()

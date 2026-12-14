@@ -7,6 +7,7 @@
 //!   thread only after releasing `MutexGuard`, preventing deadlocks with the 33Hz gait feeder.
 
 use super::background::ensure_connected_mumu_client;
+use super::cmd_places::teleport_blocked_reason;
 use super::dto::{PaceConfigDto, TickStateDto};
 use super::state::AppState;
 use std::sync::Arc;
@@ -191,6 +192,9 @@ pub fn set_motion_flags(
 pub async fn teleport_to_start(state: State<'_, AppState>) -> Result<TickStateDto, String> {
     let (start, sim_enabled) = {
         let core = state.lock().map_err(|_| "内部状态锁异常".to_string())?;
+        if let Some(reason) = teleport_blocked_reason(core.engine.is_running()) {
+            return Err(reason.to_string());
+        }
         (core.engine.start_pos(), core.sim.is_enabled())
     };
 

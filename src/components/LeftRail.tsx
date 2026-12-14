@@ -48,6 +48,7 @@ interface LeftRailProps {
   locatingGps?: boolean;
   pickSpotMode?: boolean;
   pickedSpotPos?: { pt: LatLon; seq: number } | null;
+  teleportLocked?: boolean;
   onChangeTab: (tab: NavTab) => void;
   onFocusPoint: (pt: LatLon, label?: string, zoom?: number) => void;
   onSetStartHere: (pt: LatLon, moveCurrent: boolean) => void;
@@ -70,7 +71,7 @@ interface LeftRailProps {
 export function LeftRail(props: LeftRailProps) {
   const {
     activeTab, campus, favorites, presets, route, currentPos, amapKey,
-    locatingGps = false, pickSpotMode = false, pickedSpotPos = null,
+    locatingGps = false, pickSpotMode = false, pickedSpotPos = null, teleportLocked = false,
     onChangeTab, onFocusPoint, onSetStartHere,
   } = props;
 
@@ -201,7 +202,13 @@ export function LeftRail(props: LeftRailProps) {
                 <button type="button" className="icon-btn" style={{ width: 22, height: 22 }} onClick={() => props.onAddFavorite(item.name, { lat: item.lat, lon: item.lon })} title="保存到自定义地点">
                   <Star size={11} />
                 </button>
-                <button type="button" className="btn btn-soft btn-xs" onClick={() => onSetStartHere({ lat: item.lat, lon: item.lon }, true)} title="设为起跑点并移至此处">
+                <button
+                  type="button"
+                  className="btn btn-soft btn-xs"
+                  disabled={teleportLocked}
+                  onClick={() => onSetStartHere({ lat: item.lat, lon: item.lon }, true)}
+                  title={teleportLocked ? '巡航中不可瞬移，请先按 Space 暂停' : '设为起跑点并移至此处'}
+                >
                   设为起点
                 </button>
               </div>
@@ -215,6 +222,7 @@ export function LeftRail(props: LeftRailProps) {
           currentPos={currentPos}
           pickSpotMode={pickSpotMode}
           pickedSpotPos={pickedSpotPos}
+          teleportLocked={teleportLocked}
           onFocusPoint={onFocusPoint}
           onSetStartHere={onSetStartHere}
           onTogglePickSpotMode={props.onTogglePickSpotMode}
