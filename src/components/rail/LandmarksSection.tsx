@@ -27,7 +27,7 @@ export function parseCoordText(raw: string): LatLon | null {
 interface LandmarksSectionProps {
   campus: CampusProfile;
   favorites: FavoriteSpot[];
-  currentPos: LatLon;
+  getCurrentPos: () => LatLon;
   pickSpotMode: boolean;
   pickedSpotPos: { pt: LatLon; seq: number } | null;
   teleportLocked?: boolean;
@@ -43,7 +43,7 @@ interface LandmarksSectionProps {
 export function LandmarksSection({
   campus,
   favorites,
-  currentPos,
+  getCurrentPos,
   pickSpotMode,
   pickedSpotPos,
   teleportLocked = false,
@@ -69,9 +69,10 @@ export function LandmarksSection({
   }, [pickedSpotPos]);
 
   const openAddForm = () => {
+    const pos = getCurrentPos();
     setEditingSpotId(null);
     setSpotName(`地点 ${favorites.length + 1}`);
-    setSpotCoordText(`${currentPos.lat.toFixed(6)}, ${currentPos.lon.toFixed(6)}`);
+    setSpotCoordText(`${pos.lat.toFixed(6)}, ${pos.lon.toFixed(6)}`);
     setSpotError(null);
     setSpotFormOpen(true);
   };
@@ -180,7 +181,11 @@ export function LandmarksSection({
             <button
               type="button"
               className="btn btn-secondary btn-xs"
-              onClick={() => { setSpotCoordText(`${currentPos.lat.toFixed(6)}, ${currentPos.lon.toFixed(6)}`); setSpotError(null); }}
+              onClick={() => {
+                const pos = getCurrentPos();
+                setSpotCoordText(`${pos.lat.toFixed(6)}, ${pos.lon.toFixed(6)}`);
+                setSpotError(null);
+              }}
               title="填入当前定位坐标"
             >
               <LocateFixed size={10} />

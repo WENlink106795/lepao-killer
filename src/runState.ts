@@ -27,3 +27,54 @@ export function parseTargetKm(draft: string): { ok: true; value: number } | { ok
   }
   return { ok: true, value: Math.round(v * 10) / 10 };
 }
+
+/**
+ * 生成能代表「界面可见变化」的签名；签名相同则跳过 setApp。
+ * 注意：后续若在 TickState 中新增会显示到界面的字段，必须同步加入此签名。
+ */
+export function tickSignature(t: TickState): string {
+  const lastLog = t.logs.length ? t.logs[t.logs.length - 1].id : -1;
+  return [
+    t.connected,
+    t.running,
+    t.cruiseActive,
+    t.simMode,
+    t.simSpeedMultiplier,
+    t.simAlert,
+    t.hasCheckpoint,
+    t.pausedAtCheckpoint,
+    t.routeEditedSincePause,
+    t.currentPos.lat.toFixed(7),
+    t.currentPos.lon.toFixed(7),
+    t.headingDeg.toFixed(1),
+    t.speedMs.toFixed(2),
+    t.paceStr,
+    Math.round(t.cadenceSpm),
+    t.distanceKm.toFixed(4),
+    t.targetKm.toFixed(1),
+    t.elapsedS,
+    Math.round(t.etaS),
+    t.cpDone,
+    t.cpTotal,
+    t.guardState,
+    t.guardLabel,
+    t.pacePhase,
+    t.trail.length,
+    t.paceHistory.length,
+    t.rejoinGuide
+      ? `${t.rejoinGuide.active}:${t.rejoinGuide.distanceM.toFixed(1)}:${t.rejoinGuide.to.lat.toFixed(6)},${t.rejoinGuide.to.lon.toFixed(6)}`
+      : '-',
+    t.mumu.connected,
+    t.mumu.offlineMode,
+    t.mumu.androidVersion,
+    t.mumu.message,
+    t.logs.length,
+    lastLog,
+    t.tileStats.cachedCount,
+    t.tileStats.failedCount,
+    t.tileStats.loadingCount,
+    t.tileStats.memoryCount,
+    t.checkpoints.length,
+    t.checkpoints.filter((c) => c.punched).length,
+  ].join('|');
+}

@@ -3,7 +3,7 @@
  * 8-accent theme picker, dark/light mode switch, and window controls.
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
   Activity,
@@ -20,7 +20,7 @@ import {
 } from 'lucide-react';
 import { isTauriRuntime } from '../api';
 import { NetworkBadge } from './NetworkBadge';
-import type { AccentId, ColorMode, MumuStatus, NavTab, NetworkReport, UpdateInfo } from '../types';
+import type { AccentId, ColorMode, NavTab, NetworkReport, UpdateInfo } from '../types';
 
 export const ACCENT_PRESETS: Array<{ id: AccentId; label: string; color: string }> = [
   { id: 'fog-blue', label: '雾蓝', color: '#4f8df7' },
@@ -42,7 +42,9 @@ const NAV_LABELS: Record<NavTab, string> = {
 interface TitleBarProps {
   campusName: string;
   activeTab: NavTab;
-  mumu: MumuStatus;
+  mumuConnected: boolean;
+  mumuAndroidVersion: string;
+  mumuMessage: string;
   simMode: boolean;
   accent: AccentId;
   colorMode: ColorMode;
@@ -59,10 +61,12 @@ interface TitleBarProps {
   onOpenGuide: () => void;
 }
 
-export function TitleBar({
+export const TitleBar = memo(function TitleBar({
   campusName,
   activeTab,
-  mumu,
+  mumuConnected,
+  mumuAndroidVersion,
+  mumuMessage,
   simMode,
   accent,
   colorMode,
@@ -119,13 +123,13 @@ export function TitleBar({
 
   const statusTone = simMode
     ? 'is-accent'
-    : mumu.connected
+    : mumuConnected
       ? 'is-success'
       : 'is-warn';
   const statusText = simMode
     ? '仿真演练'
-    : mumu.connected
-      ? `已连接 Android ${mumu.androidVersion || '12'}`
+    : mumuConnected
+      ? `已连接 Android ${mumuAndroidVersion || '12'}`
       : '离线模式';
 
   const handleMinimize = () => {
@@ -185,7 +189,7 @@ export function TitleBar({
         <span
           className={`status-pill ${statusTone}`}
           data-tip-title="模拟器连接状态"
-          data-tip={`${mumu.message}\n提示：若已开启 MuMu12 但未连接，点击右侧「重连」即可自动发现 ADB 端口。`}
+          data-tip={`${mumuMessage}\n提示：若已开启 MuMu12 但未连接，点击右侧「重连」即可自动发现 ADB 端口。`}
         >
           <span className="pill-dot" />
           {statusText}
@@ -303,4 +307,4 @@ export function TitleBar({
       </div>
     </header>
   );
-}
+});

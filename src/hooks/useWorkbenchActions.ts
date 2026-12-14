@@ -5,7 +5,7 @@
  * toast handlers) rather than bare `void api.*` calls that silently swallow backend errors.
  */
 
-import { useCallback, type Dispatch, type SetStateAction } from 'react';
+import { useCallback, useEffect, useRef, type Dispatch, type SetStateAction } from 'react';
 import { api } from '../api';
 import type { ConfirmRequest } from '../components/ConfirmModal';
 import type { ContextualPromptKind } from '../components/GuideModal';
@@ -76,6 +76,11 @@ export function useWorkbenchActions({
   requestConfirm,
   requestFocus,
 }: UseWorkbenchActionsParams) {
+  const appRef = useRef(app);
+  useEffect(() => {
+    appRef.current = app;
+  }, [app]);
+
   const applyRoute = useCallback((route: RouteState) => {
     setApp((prev) => (prev ? { ...prev, route } : prev));
   }, [setApp]);
@@ -132,8 +137,9 @@ export function useWorkbenchActions({
    */
   const guardTeleport = useCallback(
     (label: string, action: () => void) => {
-      if (!app) return;
-      const verdict = teleportVerdict(app.tick);
+      const curApp = appRef.current;
+      if (!curApp) return;
+      const verdict = teleportVerdict(curApp.tick);
       if (verdict === 'blocked') {
         showToast('warn', '巡航中禁止瞬移，请先按 Space 暂停后再操作');
         return;
@@ -141,7 +147,7 @@ export function useWorkbenchActions({
       if (verdict === 'confirm') {
         requestConfirm({
           title: '确认瞬移？',
-          message: `当前已跑 ${app.tick.distanceKm.toFixed(2)} km 并保存了断点。瞬移会让跑步 App 记录到一次位置跳变，可能导致本次成绩无效。确定要${label}吗？`,
+          message: `当前已跑 ${curApp.tick.distanceKm.toFixed(2)} km 并保存了断点。瞬移会让跑步 App 记录到一次位置跳变，可能导致本次成绩无效。确定要${label}吗？`,
           confirmText: '仍然瞬移',
           danger: true,
           onConfirm: action,
@@ -150,7 +156,7 @@ export function useWorkbenchActions({
       }
       action();
     },
-    [app, showToast, requestConfirm]
+    [showToast, requestConfirm]
   );
 
   const commitStartPosition = useCallback(
@@ -239,13 +245,14 @@ export function useWorkbenchActions({
   }, [runIpc]);
 
   const handleToggleSimMode = useCallback(() => {
-    if (!app) return;
+    const curApp = appRef.current;
+    if (!curApp) return;
     void runIpc(async () => {
-      const tick = await api.toggle_sim_mode({ enabled: !app.tick.simMode });
+      const tick = await api.toggle_sim_mode({ enabled: !curApp.tick.simMode });
       applyTick(tick);
       showToast('info', tick.simMode ? '已开启离线仿真演练模式' : '已退出离线仿真模式');
     }, '切换仿真模式失败');
-  }, [app, applyTick, runIpc, showToast]);
+  }, [applyTick, runIpc, showToast]);
 
   const handleReconnect = useCallback(() => {
     if (reconnecting) return;
@@ -266,12 +273,13 @@ export function useWorkbenchActions({
 
   const handleStartCruise = useCallback(
     (restart: boolean) => {
-      if (!app) return;
-      if (app.route.waypoints.length < 2) {
+      const curApp = appRef.current;
+      if (!curApp) return;
+      if (curApp.route.waypoints.length < 2) {
         setContextPrompt({ kind: 'empty-route' });
         return;
       }
-      if (!app.tick.simMode && !app.tick.mumu.connected) {
+      if (!curApp.tick.simMode && !curApp.tick.mumu.connected) {
         setContextPrompt({ kind: 'offline-cruise', restart });
         return;
       }
@@ -286,7 +294,7 @@ export function useWorkbenchActions({
         showToast('success', msg);
       }, '启动沿路巡航失败');
     },
-    [app, applyTick, runIpc, setContextPrompt, showToast]
+    [applyTick, runIpc, setContextPrompt, showToast]
   );
 
   const handleLoadStadium6 = useCallback(() => {

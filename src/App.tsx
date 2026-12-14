@@ -4,7 +4,7 @@
  * All IPC mutations route through `useWorkbenchActions` (`runIpc`) so errors surface as toasts.
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from './api';
 import { ConfirmModal, type ConfirmRequest } from './components/ConfirmModal';
 import {
@@ -21,7 +21,7 @@ import { publishUpdateInfo, subscribeUpdateInfo } from './components/rail/Update
 import { useKeyboardControls } from './hooks/useKeyboardControls';
 import { useAutoSnap } from './hooks/useAutoSnap';
 import { formatErr, useWorkbenchActions, type ToastAction } from './hooks/useWorkbenchActions';
-import { hasResumableProgress } from './runState';
+import { hasResumableProgress, tickSignature } from './runState';
 import type {
   AccentId,
   AppState,
@@ -74,6 +74,13 @@ export default function App() {
   const [networkProbing, setNetworkProbing] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const silentUpdateCheckedRef = useRef(false);
+  const appRef = useRef<AppState | null>(null);
+  const lastTickSigRef = useRef<string>('');
+
+  useEffect(() => {
+    appRef.current = app;
+    lastTickSigRef.current = app ? tickSignature(app.tick) : '';
+  }, [app]);
 
   const showToast = useCallback(
     (
@@ -135,11 +142,15 @@ export default function App() {
     let cancelled = false;
     let inflight = false;
     const poll = async () => {
-      if (cancelled || inflight) return;
+      if (cancelled || inflight || !appRef.current) return;
       inflight = true;
       try {
         const tick = await api.get_tick_state();
-        if (!cancelled) setApp((prev) => (prev ? { ...prev, tick } : prev));
+        if (cancelled) return;
+        const sig = tickSignature(tick);
+        if (sig === lastTickSigRef.current) return;
+        lastTickSigRef.current = sig;
+        setApp((prev) => (prev ? { ...prev, tick } : prev));
       } catch {
         // Ignore transient poll error
       } finally {
@@ -198,16 +209,16 @@ export default function App() {
   });
 
   const handleGuardedLocateUserGps = useCallback(() => {
-    if (app?.tick.mumu.connected) {
+    if (appRef.current?.tick.mumu.connected) {
       actions.guardTeleport('用 GPS 定位并同步到模拟器', actions.handleLocateUserGps);
     } else {
       actions.handleLocateUserGps();
     }
-  }, [app?.tick.mumu.connected, actions.guardTeleport, actions.handleLocateUserGps]);
+  }, [actions.guardTeleport, actions.handleLocateUserGps]);
 
   const handleDeletePreset = useCallback((path: string) => {
     if (presetDeleteTimers.current.has(path)) return;
-    const presetName = app?.presets.find((p) => p.path === path)?.name ?? '未命名预设';
+    const presetName = appRef.current?.presets.find((p) => p.path === path)?.name ?? '未命名预设';
     setPendingPresetDeletes((prev) => {
       const next = new Set(prev);
       next.add(path);
@@ -246,7 +257,140 @@ export default function App() {
         },
       },
     });
-  }, [app?.presets, actions.runIpc, showToast]);
+  }, [actions.runIpc, showToast]);
+
+  const handleReprobeNetwork = useCallback(() => runNetworkProbe(true), [runNetworkProbe]);
+  const handleOpenUpdate = useCallback(() => setActiveTab('system'), []);
+  const handleOpenGuide = useCallback(() => setGuideOpen(true), []);
+
+  const handleChangeAccent = useCallback(
+    (accent: AccentId) => {
+      if (appRef.current) actions.updateUiPrefs({ ...appRef.current.uiPrefs, accent });
+    },
+    [actions.updateUiPrefs]
+  );
+
+  const handleToggleColorMode = useCallback(() => {
+    if (appRef.current) {
+      actions.updateUiPrefs({
+        ...appRef.current.uiPrefs,
+        colorMode: appRef.current.uiPrefs.colorMode === 'dark' ? 'light' : 'dark',
+      });
+    }
+  }, [actions.updateUiPrefs]);
+
+  const getCurrentPos = useCallback(
+    (): LatLon => appRef.current?.tick.currentPos ?? { lat: 39.9087, lon: 116.3975 },
+    []
+  );
+
+  const handleFocusPoint = useCallback(
+    (pt: LatLon, _label?: string, zoom?: number) => requestFocus(pt, zoom),
+    [requestFocus]
+  );
+
+  const handleSetStartHere = useCallback(
+    (pt: LatLon, moveCurrent: boolean) => {
+      if (moveCurrent) {
+        actions.guardTeleport('把起点设到这里并瞬移过去', () => actions.commitStartPosition(pt, true));
+      } else {
+        actions.commitStartPosition(pt, false);
+      }
+    },
+    [actions.guardTeleport, actions.commitStartPosition]
+  );
+
+  const handleAddFavorite = useCallback(
+    (name: string, pt: LatLon) => {
+      void actions.runIpc(async () => {
+        const favorites = await api.add_favorite({ name, lat: pt.lat, lon: pt.lon });
+        setApp((prev) => (prev ? { ...prev, favorites } : prev));
+        showToast('success', `已添加自定义地点「${name}」`);
+      }, '添加自定义地点失败');
+    },
+    [actions.runIpc, showToast]
+  );
+
+  const handleUpdateFavorite = useCallback(
+    (id: string, name: string, pt: LatLon) => {
+      void actions.runIpc(async () => {
+        const favorites = await api.update_favorite({ id, name, lat: pt.lat, lon: pt.lon });
+        setApp((prev) => (prev ? { ...prev, favorites } : prev));
+        showToast('success', `已更新自定义地点「${name}」`);
+      }, '更新自定义地点失败');
+    },
+    [actions.runIpc, showToast]
+  );
+
+  const handleRemoveFavorite = useCallback(
+    (id: string) => {
+      void actions.runIpc(async () => {
+        const favorites = await api.remove_favorite({ id });
+        setApp((prev) => (prev ? { ...prev, favorites } : prev));
+        showToast('info', '已删除自定义地点');
+      }, '删除自定义地点失败');
+    },
+    [actions.runIpc, showToast]
+  );
+
+  const handleRemoveLandmark = useCallback(
+    (id: string) => {
+      void actions.runIpc(async () => {
+        setApp(await api.remove_campus_landmark({ id }));
+        showToast('info', '已移除该校区地标');
+      }, '移除校区地标失败');
+    },
+    [actions.runIpc, showToast]
+  );
+
+  const handleSavePreset = useCallback(
+    (name: string) => {
+      void actions.runIpc(async () => {
+        const presets = await api.route_save_preset({ name });
+        setApp((prev) => (prev ? { ...prev, presets } : prev));
+        showToast('success', `已保存预设路线「${name}」`);
+      }, '保存预设路线失败');
+    },
+    [actions.runIpc, showToast]
+  );
+
+  const handleLoadPreset = useCallback(
+    (path: string) => {
+      void actions.runIpc(async () => {
+        const r = await api.route_load_preset({ path });
+        actions.applyRoute(r);
+        setStartConfirmed(true);
+        if (r.waypoints[0]) requestFocus(r.waypoints[0]);
+        showToast('success', `已载入预设路线（${r.waypoints.length} 个控制点）`);
+      }, '载入预设路线失败');
+    },
+    [actions.applyRoute, actions.runIpc, requestFocus, showToast]
+  );
+
+  const handleToggleSegSnap = useCallback(
+    (segIdx: number) => {
+      void actions.runIpc(
+        async () => actions.applyRoute(await api.route_toggle_segment_snap({ segIdx })),
+        '切换路段吸附模式失败'
+      );
+    },
+    [actions.applyRoute, actions.runIpc]
+  );
+
+  const handleRemoveWaypoint = useCallback(
+    (index: number) => {
+      void actions.runIpc(
+        async () => actions.applyRoute(await api.route_remove_point({ index })),
+        '删除控制点失败'
+      );
+    },
+    [actions.applyRoute, actions.runIpc]
+  );
+
+  const visiblePresets = useMemo(
+    () => (app ? app.presets.filter((p) => !pendingPresetDeletes.has(p.path)) : []),
+    [app?.presets, pendingPresetDeletes]
+  );
 
   const autoSnapping = useAutoSnap({
     route: app?.route ?? null,
@@ -289,28 +433,29 @@ export default function App() {
 
   const resumable = hasResumableProgress(app.tick);
   const teleportLocked = app.tick.running;
-  const visiblePresets = app.presets.filter((p) => !pendingPresetDeletes.has(p.path));
 
   return (
     <div className="app-root">
       <TitleBar
         campusName={app.campus.shortName || app.campus.campusName}
         activeTab={activeTab}
-        mumu={app.tick.mumu}
+        mumuConnected={app.tick.mumu.connected}
+        mumuAndroidVersion={app.tick.mumu.androidVersion}
+        mumuMessage={app.tick.mumu.message}
         simMode={app.tick.simMode}
         accent={app.uiPrefs.accent}
         colorMode={app.uiPrefs.colorMode}
         reconnecting={reconnecting}
         network={networkReport}
         networkProbing={networkProbing}
-        onReprobeNetwork={() => runNetworkProbe(true)}
+        onReprobeNetwork={handleReprobeNetwork}
         updateInfo={updateInfo}
-        onOpenUpdate={() => setActiveTab('system')}
+        onOpenUpdate={handleOpenUpdate}
         onToggleSimMode={actions.handleToggleSimMode}
-        onChangeAccent={(accent: AccentId) => actions.updateUiPrefs({ ...app.uiPrefs, accent })}
-        onToggleColorMode={() => actions.updateUiPrefs({ ...app.uiPrefs, colorMode: app.uiPrefs.colorMode === 'dark' ? 'light' : 'dark' })}
+        onChangeAccent={handleChangeAccent}
+        onToggleColorMode={handleToggleColorMode}
         onReconnect={actions.handleReconnect}
-        onOpenGuide={() => setGuideOpen(true)}
+        onOpenGuide={handleOpenGuide}
       />
 
       <main className="app-body">
@@ -320,58 +465,27 @@ export default function App() {
           favorites={app.favorites}
           presets={visiblePresets}
           route={app.route}
-          currentPos={app.tick.currentPos}
+          getCurrentPos={getCurrentPos}
           amapKey={app.uiPrefs.amapKey}
           locatingGps={locatingGps}
           pickSpotMode={pickSpotMode}
           pickedSpotPos={pickedSpotPos}
           teleportLocked={teleportLocked}
           onChangeTab={setActiveTab}
-          onFocusPoint={(pt, _label, zoom) => requestFocus(pt, zoom)}
-          onSetStartHere={(pt, moveCurrent) => {
-            if (moveCurrent) {
-              actions.guardTeleport('把起点设到这里并瞬移过去', () => actions.commitStartPosition(pt, true));
-            } else {
-              actions.commitStartPosition(pt, false);
-            }
-          }}
+          onFocusPoint={handleFocusPoint}
+          onSetStartHere={handleSetStartHere}
           onLocateUserGps={handleGuardedLocateUserGps}
           onReadMumuGps={actions.handleReadMumuGps}
           onTogglePickSpotMode={setPickSpotMode}
-          onAddFavorite={(name, pt) => void actions.runIpc(async () => {
-            const favorites = await api.add_favorite({ name, lat: pt.lat, lon: pt.lon });
-            setApp((prev) => (prev ? { ...prev, favorites } : prev));
-            showToast('success', `已添加自定义地点「${name}」`);
-          }, '添加自定义地点失败')}
-          onUpdateFavorite={(id, name, pt) => void actions.runIpc(async () => {
-            const favorites = await api.update_favorite({ id, name, lat: pt.lat, lon: pt.lon });
-            setApp((prev) => (prev ? { ...prev, favorites } : prev));
-            showToast('success', `已更新自定义地点「${name}」`);
-          }, '更新自定义地点失败')}
-          onRemoveFavorite={(id) => void actions.runIpc(async () => {
-            const favorites = await api.remove_favorite({ id });
-            setApp((prev) => (prev ? { ...prev, favorites } : prev));
-            showToast('info', '已删除自定义地点');
-          }, '删除自定义地点失败')}
-          onRemoveLandmark={(id) => void actions.runIpc(async () => {
-            setApp(await api.remove_campus_landmark({ id }));
-            showToast('info', '已移除该校区地标');
-          }, '移除校区地标失败')}
-          onSavePreset={(name) => void actions.runIpc(async () => {
-            const presets = await api.route_save_preset({ name });
-            setApp((prev) => (prev ? { ...prev, presets } : prev));
-            showToast('success', `已保存预设路线「${name}」`);
-          }, '保存预设路线失败')}
-          onLoadPreset={(path) => void actions.runIpc(async () => {
-            const r = await api.route_load_preset({ path });
-            actions.applyRoute(r);
-            setStartConfirmed(true);
-            if (r.waypoints[0]) requestFocus(r.waypoints[0]);
-            showToast('success', `已载入预设路线（${r.waypoints.length} 个控制点）`);
-          }, '载入预设路线失败')}
+          onAddFavorite={handleAddFavorite}
+          onUpdateFavorite={handleUpdateFavorite}
+          onRemoveFavorite={handleRemoveFavorite}
+          onRemoveLandmark={handleRemoveLandmark}
+          onSavePreset={handleSavePreset}
+          onLoadPreset={handleLoadPreset}
           onDeletePreset={handleDeletePreset}
-          onToggleSegSnap={(segIdx) => void actions.runIpc(async () => actions.applyRoute(await api.route_toggle_segment_snap({ segIdx })), '切换路段吸附模式失败')}
-          onRemoveWaypoint={(index) => void actions.runIpc(async () => actions.applyRoute(await api.route_remove_point({ index })), '删除控制点失败')}
+          onToggleSegSnap={handleToggleSegSnap}
+          onRemoveWaypoint={handleRemoveWaypoint}
           onUndo={actions.handleUndo}
           onRedo={actions.handleRedo}
         />

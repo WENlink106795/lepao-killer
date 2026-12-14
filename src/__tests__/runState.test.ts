@@ -4,6 +4,7 @@ import {
   hasResumableProgress,
   parseTargetKm,
   teleportVerdict,
+  tickSignature,
 } from '../runState';
 import type { TickState } from '../types';
 
@@ -93,5 +94,33 @@ describe('runState', () => {
     expect(parseTargetKm('0.').ok).toBe(false);
     expect(parseTargetKm('abc').ok).toBe(false);
     expect(parseTargetKm('25').ok).toBe(false);
+  });
+
+  it('tickSignature 相同内容签名相同', () => {
+    const a = makeTick({
+      logs: [{ id: 1, time: '12:00:00', level: 'info', message: '启动' }],
+      checkpoints: [{ id: 'cp1', label: 'CP1', lat: 39.9087, lon: 116.3975, radiusM: 20, punched: false }],
+    });
+    const b = JSON.parse(JSON.stringify(a)) as TickState;
+    expect(tickSignature(a)).toBe(tickSignature(b));
+  });
+
+  it('tickSignature 位置变化签名不同', () => {
+    const a = makeTick();
+    const b = makeTick({ currentPos: { lat: a.currentPos.lat + 1e-6, lon: a.currentPos.lon } });
+    expect(tickSignature(a)).not.toBe(tickSignature(b));
+  });
+
+  it('tickSignature 新日志签名不同', () => {
+    const a = makeTick({
+      logs: [{ id: 1, time: '12:00:00', level: 'info', message: '启动' }],
+    });
+    const b = makeTick({
+      logs: [
+        { id: 1, time: '12:00:00', level: 'info', message: '启动' },
+        { id: 2, time: '12:00:01', level: 'success', message: '打卡' },
+      ],
+    });
+    expect(tickSignature(a)).not.toBe(tickSignature(b));
   });
 });

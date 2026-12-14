@@ -24,7 +24,7 @@ import type {
   TileStats,
   VirtualCheckpoint,
 } from '../types';
-import { drawMapScene } from './map/mapCanvasDraw';
+import { drawMapScene, type MapDrawParams } from './map/mapCanvasDraw';
 import { accumulateWheel } from './map/mapInteraction';
 import {
   FloatingJoystick,
@@ -320,35 +320,75 @@ export function MapWorkbench(props: MapWorkbenchProps) {
     setTileTick((n) => (n + 1) % 100000);
   }, [props.tileCacheEpoch]);
 
+  const drawParamsRef = useRef<Omit<MapDrawParams, 'visibleTiles' | 'getTileDrawOps'> | null>(null);
+  const rafRef = useRef<number | null>(null);
+
   useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const dpr = window.devicePixelRatio || 1;
-    const pw = Math.round(canvasSize.w * dpr);
-    const ph = Math.round(canvasSize.h * dpr);
-    if (canvas.width !== pw || canvas.height !== ph) { canvas.width = pw; canvas.height = ph; }
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
+    drawParamsRef.current = {
+      cw: canvasSize.w,
+      ch: canvasSize.h,
+      center,
+      zoom,
+      isGcj,
+      mapLayer,
+      showRoads,
+      roadEdges,
+      landmarks: campus.landmarks,
+      favorites,
+      route,
+      trail,
+      rejoinGuide,
+      checkpoints,
+      simMode,
+      startPos,
+      currentPos,
+      headingDeg,
+      activeTab,
+      midpointHandles,
+      dragPreview,
+      wgsToCanvas,
+    };
+    if (rafRef.current !== null) return;
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = null;
+      const p = drawParamsRef.current;
+      const canvas = canvasRef.current;
+      if (!p || !canvas) return;
+      const dpr = window.devicePixelRatio || 1;
+      const pw = Math.round(p.cw * dpr);
+      const ph = Math.round(p.ch * dpr);
+      if (canvas.width !== pw || canvas.height !== ph) {
+        canvas.width = pw;
+        canvas.height = ph;
+      }
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
 
-    const loader = getTileLoader();
-    const vt = visibleTileRange(center, zoom, canvasSize.w, canvasSize.h, isGcj);
-    loader.setViewport({ layer: mapLayer, z: zoom, tiles: vt.tiles, center: vt.centerTile });
+      const loader = getTileLoader();
+      const vt = visibleTileRange(p.center, p.zoom, p.cw, p.ch, p.isGcj);
+      loader.setViewport({ layer: p.mapLayer, z: p.zoom, tiles: vt.tiles, center: vt.centerTile });
 
-    ctx.save();
-    ctx.scale(dpr, dpr);
-    drawMapScene(ctx, {
-      cw: canvasSize.w, ch: canvasSize.h, center, zoom, isGcj, mapLayer, showRoads, roadEdges,
-      landmarks: campus.landmarks, favorites, route, trail, rejoinGuide, checkpoints, simMode,
-      startPos, currentPos, headingDeg, activeTab, midpointHandles, dragPreview, wgsToCanvas,
-      visibleTiles: vt.tiles,
-      getTileDrawOps: (l, z, x, y) => loader.getDrawOps(l, z, x, y),
+      ctx.save();
+      ctx.scale(dpr, dpr);
+      drawMapScene(ctx, {
+        ...p,
+        visibleTiles: vt.tiles,
+        getTileDrawOps: (l, z, x, y) => loader.getDrawOps(l, z, x, y),
+      });
+      ctx.restore();
     });
-    ctx.restore();
   }, [
     canvasSize, center, zoom, isGcj, mapLayer, showRoads, roadEdges, campus.landmarks, favorites,
     route, trail, rejoinGuide, checkpoints, simMode, startPos, currentPos, headingDeg,
     activeTab, midpointHandles, dragPreview, wgsToCanvas, getTileLoader, tileTick,
   ]);
+
+  useEffect(() => () => {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+  }, []);
 
   const hitTestPoint = (cx: number, cy: number) => {
     for (let i = route.waypoints.length - 1; i >= 0; i--) {

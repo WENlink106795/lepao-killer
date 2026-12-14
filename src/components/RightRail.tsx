@@ -3,7 +3,7 @@
  * collapsible activity log drawer, and restart confirmation modal.
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -179,6 +179,9 @@ export function RightRail(props: RightRailProps) {
         : '';
 
   const resumable = hasResumableProgress(tick);
+  const lastLogId = tick.logs.length ? tick.logs[tick.logs.length - 1].id : -1;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const reversedLogs = useMemo(() => [...tick.logs].reverse(), [tick.logs.length, lastLogId]);
 
   const handleRestartClick = () => {
     if (tick.distanceKm * 1000 > 5 || tick.hasCheckpoint) setConfirmRestartOpen(true);
@@ -387,10 +390,10 @@ export function RightRail(props: RightRailProps) {
         </div>
         {logsOpen && (
           <div className="log-list">
-            {tick.logs.length === 0 ? (
+            {reversedLogs.length === 0 ? (
               <span style={{ color: 'var(--text-tertiary)' }}>暂无日志</span>
             ) : (
-              [...tick.logs].reverse().map((entry) => (
+              reversedLogs.map((entry) => (
                 <div key={entry.id} style={{ color: entry.level === 'error' ? 'var(--danger)' : entry.level === 'warn' ? 'var(--warning)' : entry.level === 'success' ? 'var(--success)' : 'var(--text-secondary)' }}>
                   <span style={{ color: 'var(--text-tertiary)', marginRight: 6 }}>[{entry.time}]</span>
                   {entry.message}

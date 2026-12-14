@@ -3,7 +3,7 @@
  * route presets, and waypoint list inspector.
  */
 
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import {
   Compass,
   FolderOpen,
@@ -54,7 +54,7 @@ interface LeftRailProps {
   favorites: FavoriteSpot[];
   presets: PresetEntry[];
   route: RouteState;
-  currentPos: LatLon;
+  getCurrentPos: () => LatLon;
   amapKey: string;
   locatingGps?: boolean;
   pickSpotMode?: boolean;
@@ -79,9 +79,9 @@ interface LeftRailProps {
   onRedo: () => void;
 }
 
-export function LeftRail(props: LeftRailProps) {
+export const LeftRail = memo(function LeftRail(props: LeftRailProps) {
   const {
-    activeTab, campus, favorites, presets, route, currentPos, amapKey,
+    activeTab, campus, favorites, presets, route, getCurrentPos, amapKey,
     locatingGps = false, pickSpotMode = false, pickedSpotPos = null, teleportLocked = false,
     onChangeTab, onFocusPoint, onSetStartHere,
   } = props;
@@ -119,12 +119,13 @@ export function LeftRail(props: LeftRailProps) {
     setSearchTouched(true);
     setSearchError(null);
     try {
+      const pos = getCurrentPos();
       const res = await api.search_place({
         query: q,
         amapKey: amapKey || undefined,
         regionHint: regionHint || undefined,
-        biasLat: regionCenter?.lat ?? currentPos.lat,
-        biasLon: regionCenter?.lon ?? currentPos.lon,
+        biasLat: regionCenter?.lat ?? pos.lat,
+        biasLon: regionCenter?.lon ?? pos.lon,
       });
       setSearchResults(res);
     } catch (err: unknown) {
@@ -236,7 +237,7 @@ export function LeftRail(props: LeftRailProps) {
         <LandmarksSection
           campus={campus}
           favorites={favorites}
-          currentPos={currentPos}
+          getCurrentPos={getCurrentPos}
           pickSpotMode={pickSpotMode}
           pickedSpotPos={pickedSpotPos}
           teleportLocked={teleportLocked}
@@ -351,4 +352,4 @@ export function LeftRail(props: LeftRailProps) {
       )}
     </aside>
   );
-}
+});
