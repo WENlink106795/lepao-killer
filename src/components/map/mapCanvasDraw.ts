@@ -14,6 +14,7 @@ import type {
   VirtualCheckpoint,
 } from '../../types';
 import { latLonToWorldPx, toDisplayCoord } from './mapProjection';
+import { neighborIndices } from './mapInteraction';
 import type { TileDrawOp } from './tileLoader';
 
 export interface MapDrawParams {
@@ -37,6 +38,7 @@ export interface MapDrawParams {
   headingDeg: number;
   activeTab: NavTab;
   midpointHandles: Array<{ insertIdx: number; pos: LatLon }>;
+  dragPreview: { index: number; pos: LatLon } | null;
   wgsToCanvas: (pt: LatLon) => { x: number; y: number };
   visibleTiles: Array<{ x: number; y: number; dx: number; dy: number }>;
   getTileDrawOps: (layer: MapLayerId, z: number, x: number, y: number) => TileDrawOp[];
@@ -162,6 +164,10 @@ function strokeLoop(
 
 function drawRouteLayers(ctx: CanvasRenderingContext2D, p: MapDrawParams, pal: Palette) {
   const { route } = p;
+  if (p.dragPreview) {
+    ctx.save();
+    ctx.globalAlpha = 0.35;
+  }
   if (route.stadiumInnerLoop.length > 1) {
     strokeLoop(ctx, route.stadiumInnerLoop, p.wgsToCanvas, 'rgba(139, 124, 246, 0.55)', [5, 5], 1.3);
   }
@@ -211,6 +217,9 @@ function drawRouteLayers(ctx: CanvasRenderingContext2D, p: MapDrawParams, pal: P
       ctx.lineTo(pb.x, pb.y);
       ctx.stroke();
     }
+    ctx.restore();
+  }
+  if (p.dragPreview) {
     ctx.restore();
   }
 }
@@ -308,6 +317,10 @@ function drawWaypointsAndRunner(ctx: CanvasRenderingContext2D, p: MapDrawParams,
     }
   }
 
+  if (p.dragPreview) {
+    ctx.save();
+    ctx.globalAlpha = 0.35;
+  }
   p.route.waypoints.forEach((wp, idx) => {
     const c = p.wgsToCanvas(wp);
     ctx.save();
@@ -325,6 +338,10 @@ function drawWaypointsAndRunner(ctx: CanvasRenderingContext2D, p: MapDrawParams,
     ctx.fillText(String(idx + 1), c.x, c.y + 0.5);
     ctx.restore();
   });
+  if (p.dragPreview) {
+    ctx.restore();
+    drawDragPreview(ctx, p, pal);
+  }
 
   const rp = p.wgsToCanvas(p.currentPos);
   const rad = ((p.headingDeg - 90) * Math.PI) / 180;
@@ -347,6 +364,59 @@ function drawWaypointsAndRunner(ctx: CanvasRenderingContext2D, p: MapDrawParams,
   ctx.lineWidth = 2.2;
   ctx.strokeStyle = '#ffffff';
   ctx.stroke();
+  ctx.restore();
+}
+
+/** Draws the dashed neighbor preview segments and active waypoint marker while dragging. */
+function drawDragPreview(ctx: CanvasRenderingContext2D, p: MapDrawParams, pal: Palette) {
+  const preview = p.dragPreview;
+  if (!preview) return;
+  const { index, pos } = preview;
+  const wps = p.route.waypoints;
+  if (index < 0 || index >= wps.length) return;
+
+  const closed = p.route.mode === 'polyline' && p.route.loopType === 'closed' && wps.length > 2;
+  const { prev, next } = neighborIndices(index, wps.length, closed);
+  const cPos = p.wgsToCanvas(pos);
+
+  ctx.save();
+  ctx.setLineDash([6, 5]);
+  ctx.lineWidth = 2.5;
+  ctx.strokeStyle = pal.accent;
+  ctx.beginPath();
+  if (prev !== null) {
+    const cPrev = p.wgsToCanvas(wps[prev]);
+    ctx.moveTo(cPrev.x, cPrev.y);
+    ctx.lineTo(cPos.x, cPos.y);
+  }
+  if (next !== null) {
+    const cNext = p.wgsToCanvas(wps[next]);
+    ctx.moveTo(cPos.x, cPos.y);
+    ctx.lineTo(cNext.x, cNext.y);
+  }
+  ctx.stroke();
+  ctx.restore();
+
+  const radius = (p.activeTab === 'plan' ? 9.5 : 7) + 1.5;
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cPos.x, cPos.y, radius, 0, Math.PI * 2);
+  ctx.fillStyle = pal.accent;
+  ctx.fill();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = '#ffffff';
+  ctx.stroke();
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 10px "Cascadia Mono", monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(String(index + 1), cPos.x, cPos.y + 0.5);
+
+  ctx.font = '600 11px "Cascadia Mono", monospace';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = pal.accent;
+  ctx.fillText(`#${index + 1}`, cPos.x + radius + 5, cPos.y);
   ctx.restore();
 }
 

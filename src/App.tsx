@@ -388,6 +388,7 @@ export default function App() {
           onInsertPoint={(index, pt) => void actions.runIpc(async () => actions.applyRoute(await api.route_insert_point({ index, ...pt })), '插入控制点失败')}
           onMovePoint={(index, pt, recordUndo) => void actions.runIpc(async () => actions.applyRoute(await api.route_move_point({ index, ...pt, recordUndo })), '移动控制点失败')}
           onRemovePoint={(index) => void actions.runIpc(async () => actions.applyRoute(await api.route_remove_point({ index })), '删除控制点失败')}
+          onToggleSegSnap={(segIdx) => void actions.runIpc(async () => actions.applyRoute(await api.route_toggle_segment_snap({ segIdx })), '切换路段吸附模式失败')}
           onJoystickMove={actions.handleJoystickMove}
           onJoystickRelease={actions.handleJoystickStop}
         />

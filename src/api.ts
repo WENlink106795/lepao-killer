@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 /**
  * Dual-runtime Tauri IPC client facade (`invoke()` in desktop WebView, table-driven
  * `mockInvoke()` in browser preview when `window.__TAURI_INTERNALS__` is absent).
@@ -44,6 +45,11 @@ export function isTauriRuntime(): boolean {
 }
 
 async function ipc<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  if (import.meta.env.DEV) {
+    const w = window as unknown as { __lepaoIpcStats?: Record<string, number> };
+    w.__lepaoIpcStats = w.__lepaoIpcStats ?? {};
+    w.__lepaoIpcStats[command] = (w.__lepaoIpcStats[command] ?? 0) + 1;
+  }
   if (isTauriRuntime()) {
     return invoke<T>(command, args);
   }

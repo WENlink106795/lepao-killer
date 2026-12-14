@@ -7,6 +7,7 @@ import { useRef, useState } from 'react';
 import {
   Copy,
   Crosshair,
+  Link2,
   Loader2,
   LocateFixed,
   MapPin,
@@ -17,6 +18,8 @@ import {
   RotateCcw,
   Route as RouteIcon,
   Star,
+  Trash2,
+  Unlink2,
   X,
 } from 'lucide-react';
 import type { LatLon, MapLayerId, NavTab, RoadSourceSummary, TileStats } from '../../types';
@@ -51,7 +54,7 @@ export function MapToolbar(props: MapToolbarProps) {
     : props.pickStartMode
       ? '点选起点：左键点击地图任意位置 · Esc 取消'
       : props.activeTab === 'plan'
-        ? '左键加点 · 拖拽平移 · 右键菜单/删点 · 滚轮缩放'
+        ? '左键加点 · 拖拽改线 · 右键控制点弹菜单 · 滚轮缩放'
         : '滚轮缩放 · 拖拽平移 · 右键菜单';
 
   return (
@@ -230,18 +233,61 @@ export function StartGuideBar({
 export function MapContextMenu({
   menu,
   teleportLocked = false,
+  segSnapState = null,
   onSetStart,
   onAddPoint,
   onPickSpot,
+  onRemoveWaypoint,
+  onToggleSegSnap,
   onCopyCoords,
 }: {
-  menu: { x: number; y: number; pt: LatLon };
+  menu: { x: number; y: number; pt: LatLon; waypointIndex?: number };
   teleportLocked?: boolean;
+  segSnapState?: boolean | null;
   onSetStart: (pt: LatLon) => void;
   onAddPoint: (pt: LatLon) => void;
   onPickSpot?: (pt: LatLon) => void;
+  onRemoveWaypoint?: (index: number) => void;
+  onToggleSegSnap?: (segIdx: number) => void;
   onCopyCoords: (pt: LatLon) => void;
 }) {
+  const wpIdx = menu.waypointIndex;
+
+  if (wpIdx !== undefined) {
+    return (
+      <div className="map-context-menu" style={{ left: menu.x, top: menu.y }} onPointerDown={(e) => e.stopPropagation()}>
+        <div className="map-context-coord tabular-nums">
+          控制点 #{wpIdx + 1} · {menu.pt.lat.toFixed(6)}, {menu.pt.lon.toFixed(6)}
+        </div>
+        <button type="button" className="map-context-item" onClick={() => onRemoveWaypoint?.(wpIdx)}>
+          <Trash2 size={13} />
+          删除此控制点
+        </button>
+        <button
+          type="button"
+          className="map-context-item"
+          disabled={teleportLocked}
+          style={teleportLocked ? { opacity: 0.45, cursor: 'not-allowed' } : undefined}
+          title={teleportLocked ? '巡航中不可瞬移，请先按 Space 暂停' : undefined}
+          onClick={() => onSetStart(menu.pt)}
+        >
+          <Crosshair size={13} />
+          {teleportLocked ? '巡航中不可瞬移' : '设为起跑点并瞬移到此'}
+        </button>
+        {segSnapState !== null && onToggleSegSnap && (
+          <button type="button" className="map-context-item" onClick={() => onToggleSegSnap(wpIdx)}>
+            {segSnapState ? <Unlink2 size={13} /> : <Link2 size={13} />}
+            {segSnapState ? '本段改为直线' : '本段改为吸附'}
+          </button>
+        )}
+        <button type="button" className="map-context-item" onClick={() => onCopyCoords(menu.pt)}>
+          <Copy size={13} />
+          复制坐标 (WGS-84)
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div className="map-context-menu" style={{ left: menu.x, top: menu.y }} onPointerDown={(e) => e.stopPropagation()}>
       <div className="map-context-coord tabular-nums">

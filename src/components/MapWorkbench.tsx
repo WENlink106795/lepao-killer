@@ -22,6 +22,7 @@ import type {
   VirtualCheckpoint,
 } from '../types';
 import { drawMapScene } from './map/mapCanvasDraw';
+import { accumulateWheel } from './map/mapInteraction';
 import {
   FloatingJoystick,
   MapBottomHud,
@@ -85,6 +86,7 @@ interface MapWorkbenchProps {
   onInsertPoint: (index: number, pt: LatLon) => void;
   onMovePoint: (index: number, pt: LatLon, recordUndo: boolean) => void;
   onRemovePoint: (index: number) => void;
+  onToggleSegSnap: (segIdx: number) => void;
   onJoystickMove: (bearingDeg: number, strength: number) => void;
   onJoystickRelease: () => void;
 }
@@ -113,9 +115,14 @@ export function MapWorkbench(props: MapWorkbenchProps) {
   const [canvasSize, setCanvasSize] = useState<{ w: number; h: number }>({ w: 720, h: 520 });
   const [hoverHandle, setHoverHandle] = useState(false);
   const [tileTick, setTileTick] = useState(0);
-  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; pt: LatLon } | null>(null);
+  const [dragPreview, setDragPreview] = useState<{ index: number; pos: LatLon } | null>(null);
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; pt: LatLon; waypointIndex?: number } | null>(null);
   const tileLoaderRef = useRef<TileLoader | null>(null);
   const prevCacheEpochRef = useRef(props.tileCacheEpoch);
+  const roadReqSeqRef = useRef(0);
+  const dragFallbackTimerRef = useRef<number | null>(null);
+  const wheelAccRef = useRef(0);
+  const wheelLastTsRef = useRef(0);
   const dragRef = useRef<
     | { kind: 'none' }
     | { kind: 'pan'; startX: number; startY: number; origCenter: LatLon; moved: boolean; suppressClick: boolean }
@@ -146,6 +153,10 @@ export function MapWorkbench(props: MapWorkbenchProps) {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
+      if (dragRef.current.kind === 'waypoint') {
+        dragRef.current = { kind: 'none' };
+        setDragPreview(null);
+      }
       if (contextMenu) setContextMenu(null);
       if (pickStartMode) setPickStartMode(false);
       if (pickSpotMode && props.onCancelPickSpot) props.onCancelPickSpot();
@@ -153,6 +164,22 @@ export function MapWorkbench(props: MapWorkbenchProps) {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [contextMenu, pickStartMode, pickSpotMode, props.onCancelPickSpot]);
+
+  useEffect(() => {
+    if (dragFallbackTimerRef.current !== null) {
+      window.clearTimeout(dragFallbackTimerRef.current);
+      dragFallbackTimerRef.current = null;
+    }
+    setDragPreview(null);
+  }, [route.waypoints]);
+
+  useEffect(() => {
+    return () => {
+      if (dragFallbackTimerRef.current !== null) {
+        window.clearTimeout(dragFallbackTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (followRunner) {
@@ -192,9 +219,13 @@ export function MapWorkbench(props: MapWorkbenchProps) {
 
   useEffect(() => {
     if (!showRoads || zoom < 14) { setRoadEdges([]); return; }
-    let cancelled = false;
-    void api.get_road_edges(getViewportBbox()).then((edges) => { if (!cancelled) setRoadEdges(edges); }).catch(() => undefined);
-    return () => { cancelled = true; };
+    const seq = ++roadReqSeqRef.current;
+    const timer = window.setTimeout(() => {
+      void api.get_road_edges(getViewportBbox())
+        .then((edges) => { if (seq === roadReqSeqRef.current) setRoadEdges(edges); })
+        .catch(() => undefined);
+    }, 250);
+    return () => window.clearTimeout(timer);
   }, [showRoads, zoom, getViewportBbox, roadSummary.edgeCount]);
 
   const wgsToCanvas = useCallback(
@@ -208,7 +239,7 @@ export function MapWorkbench(props: MapWorkbenchProps) {
   );
 
   const midpointHandles = useMemo(() => {
-    if (activeTab !== 'plan' || route.mode !== 'polyline' || route.waypoints.length < 2) return [];
+    if (dragPreview || activeTab !== 'plan' || route.mode !== 'polyline' || route.waypoints.length < 2) return [];
     const pts = route.waypoints;
     const list: Array<{ insertIdx: number; pos: LatLon }> = [];
     for (let i = 0; i + 1 < pts.length; i++) {
@@ -219,7 +250,7 @@ export function MapWorkbench(props: MapWorkbenchProps) {
       list.push({ insertIdx: pts.length, pos: { lat: (last.lat + pts[0].lat) / 2, lon: (last.lon + pts[0].lon) / 2 } });
     }
     return list;
-  }, [activeTab, route.mode, route.loopType, route.waypoints]);
+  }, [dragPreview, activeTab, route.mode, route.loopType, route.waypoints]);
 
   const getTileLoader = useCallback(() => {
     if (!tileLoaderRef.current) {
@@ -281,7 +312,7 @@ export function MapWorkbench(props: MapWorkbenchProps) {
     drawMapScene(ctx, {
       cw: canvasSize.w, ch: canvasSize.h, center, zoom, isGcj, mapLayer, showRoads, roadEdges,
       landmarks: campus.landmarks, favorites, route, trail, rejoinGuide, checkpoints, simMode,
-      startPos, currentPos, headingDeg, activeTab, midpointHandles, wgsToCanvas,
+      startPos, currentPos, headingDeg, activeTab, midpointHandles, dragPreview, wgsToCanvas,
       visibleTiles: vt.tiles,
       getTileDrawOps: (l, z, x, y) => loader.getDrawOps(l, z, x, y),
     });
@@ -289,7 +320,7 @@ export function MapWorkbench(props: MapWorkbenchProps) {
   }, [
     canvasSize, center, zoom, isGcj, mapLayer, showRoads, roadEdges, campus.landmarks, favorites,
     route, trail, rejoinGuide, checkpoints, simMode, startPos, currentPos, headingDeg,
-    activeTab, midpointHandles, wgsToCanvas, getTileLoader, tileTick,
+    activeTab, midpointHandles, dragPreview, wgsToCanvas, getTileLoader, tileTick,
   ]);
 
   const hitTestPoint = (cx: number, cy: number) => {
@@ -307,6 +338,10 @@ export function MapWorkbench(props: MapWorkbenchProps) {
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (contextMenu) setContextMenu(null);
+    if (dragFallbackTimerRef.current !== null) {
+      window.clearTimeout(dragFallbackTimerRef.current);
+      dragFallbackTimerRef.current = null;
+    }
     if (e.button === 1) e.preventDefault();
     if (e.button === 2) return;
     const rect = e.currentTarget.getBoundingClientRect();
@@ -338,7 +373,7 @@ export function MapWorkbench(props: MapWorkbenchProps) {
 
     if (drag.kind === 'waypoint') {
       drag.moved = true;
-      props.onMovePoint(drag.index, canvasToWgs(cx, cy), false);
+      setDragPreview({ index: drag.index, pos: canvasToWgs(cx, cy) });
       return;
     }
     if (drag.kind === 'pan') {
@@ -359,7 +394,7 @@ export function MapWorkbench(props: MapWorkbenchProps) {
     if (hit?.kind === 'waypoint') {
       e.currentTarget.setAttribute('data-tip-title', `路线控制点 #${hit.index + 1}`);
       e.currentTarget.setAttribute('data-tip', activeTab === 'plan'
-        ? '按住左键拖拽可实时改线；在此点上单击鼠标右键可直接删除（Ctrl+Z 撤销）。'
+        ? '按住左键拖拽改线（松手后吸附）；右键弹出菜单可删除、改直线或设为起点。'
         : '切回「路线规划 (Ctrl+1)」可拖拽微调或右键删除此控制点。');
     } else if (hit?.kind === 'midpoint') {
       e.currentTarget.setAttribute('data-tip-title', '线段中点插点 (+)');
@@ -379,7 +414,14 @@ export function MapWorkbench(props: MapWorkbenchProps) {
     setIsPanning(false);
 
     if (drag.kind === 'waypoint') {
-      if (drag.moved) props.onMovePoint(drag.index, canvasToWgs(cx, cy), true);
+      if (drag.moved) {
+        props.onMovePoint(drag.index, canvasToWgs(cx, cy), true);
+        if (dragFallbackTimerRef.current !== null) window.clearTimeout(dragFallbackTimerRef.current);
+        dragFallbackTimerRef.current = window.setTimeout(() => {
+          dragFallbackTimerRef.current = null;
+          setDragPreview(null);
+        }, 2000);
+      }
       return;
     }
     if (drag.kind !== 'pan' || drag.moved || drag.suppressClick || e.button !== 0 || e.shiftKey) return;
@@ -396,14 +438,20 @@ export function MapWorkbench(props: MapWorkbenchProps) {
     const cx = e.clientX - rect.left;
     const cy = e.clientY - rect.top;
     const hit = hitTestPoint(cx, cy);
+    const clampedX = Math.max(8, Math.min(rect.width - 198, cx));
+    const clampedY = Math.max(8, Math.min(rect.height - 200, cy));
     if (hit?.kind === 'waypoint' && activeTab === 'plan') {
-      setContextMenu(null);
-      props.onRemovePoint(hit.index);
+      setContextMenu({
+        x: clampedX,
+        y: clampedY,
+        pt: route.waypoints[hit.index],
+        waypointIndex: hit.index,
+      });
       return;
     }
     setContextMenu({
-      x: Math.max(8, Math.min(rect.width - 198, cx)),
-      y: Math.max(8, Math.min(rect.height - 168, cy)),
+      x: clampedX,
+      y: clampedY,
       pt: canvasToWgs(cx, cy),
     });
   };
@@ -411,8 +459,15 @@ export function MapWorkbench(props: MapWorkbenchProps) {
   const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
     e.preventDefault();
     setContextMenu(null);
+    const now = performance.now();
+    const msSinceLast = wheelLastTsRef.current === 0 ? 1000 : now - wheelLastTsRef.current;
+    wheelLastTsRef.current = now;
+    const { acc, step } = accumulateWheel(wheelAccRef.current, e.deltaY, e.deltaMode, msSinceLast);
+    wheelAccRef.current = acc;
+    if (step === 0) return;
+
     const curZoom = zoomRef.current;
-    const nextZoom = Math.max(4, Math.min(19, curZoom + (e.deltaY < 0 ? 1 : -1)));
+    const nextZoom = Math.max(4, Math.min(19, curZoom + step));
     if (nextZoom === curZoom) return;
 
     const rect = e.currentTarget.getBoundingClientRect();
@@ -442,6 +497,13 @@ export function MapWorkbench(props: MapWorkbenchProps) {
   const cursorGcj = wgs84ToGcj02(cursorWgs.lat, cursorWgs.lon);
   const showStartGuide = !startConfirmed && route.waypoints.length === 0 && !hasResumableProgress;
   const scaleInfo = chooseScaleBar((156543.03392 * Math.cos((center.lat * Math.PI) / 180)) / Math.pow(2, zoom));
+  const contextSegSnapState = useMemo(() => {
+    const idx = contextMenu?.waypointIndex;
+    if (idx === undefined) return null;
+    const len = route.waypoints.length;
+    const canToggle = route.mode === 'polyline' && (idx + 1 < len || (route.loopType === 'closed' && len > 2));
+    return canToggle ? (route.segmentSnap[idx] ?? route.snapRoad) : null;
+  }, [contextMenu?.waypointIndex, route.mode, route.loopType, route.waypoints.length, route.segmentSnap, route.snapRoad]);
 
   return (
     <section className="map-stage" aria-label="交互地图工作区">
@@ -477,7 +539,7 @@ export function MapWorkbench(props: MapWorkbenchProps) {
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
-          onPointerCancel={() => { dragRef.current = { kind: 'none' }; setIsPanning(false); }}
+          onPointerCancel={() => { dragRef.current = { kind: 'none' }; setIsPanning(false); setDragPreview(null); }}
           onContextMenu={handleContextMenu}
           onWheel={handleWheel}
         />
@@ -499,9 +561,12 @@ export function MapWorkbench(props: MapWorkbenchProps) {
           <MapContextMenu
             menu={contextMenu}
             teleportLocked={teleportLocked}
+            segSnapState={contextSegSnapState}
             onSetStart={(pt) => { setContextMenu(null); setPickStartMode(false); props.onPickStartPos(pt); }}
             onAddPoint={(pt) => { setContextMenu(null); props.onAddPoint(pt); }}
             onPickSpot={props.onPickSpotPos ? (pt) => { setContextMenu(null); props.onPickSpotPos!(pt); } : undefined}
+            onRemoveWaypoint={(index) => { setContextMenu(null); props.onRemovePoint(index); }}
+            onToggleSegSnap={(segIdx) => { setContextMenu(null); props.onToggleSegSnap(segIdx); }}
             onCopyCoords={(pt) => {
               setContextMenu(null);
               if (props.onCopyCoords) props.onCopyCoords(pt);
