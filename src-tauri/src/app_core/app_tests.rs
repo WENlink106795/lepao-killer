@@ -371,3 +371,54 @@ fn auto_snap_snapshot_mismatch_is_rejected() {
     doc.toggle_segment_snap(0).unwrap();
     assert!(!auto_snap_snapshot_matches(&doc, &wp, &ss));
 }
+
+#[test]
+fn overall_level_rules() {
+    use super::cmd_network::overall_level;
+
+    let item = |id: &str, ok: bool, counted: bool| NetProbeItemDto {
+        id: id.to_string(),
+        label: id.to_string(),
+        ok,
+        latency_ms: ok.then_some(50),
+        via_proxy: false,
+        counted,
+        note: String::new(),
+    };
+
+    assert_eq!(
+        overall_level(&[
+            item("amap_tile", false, true),
+            item("overpass", true, true),
+        ]),
+        "bad"
+    );
+    assert_eq!(
+        overall_level(&[
+            item("amap_tile", true, true),
+            item("overpass", false, true),
+            item("github", true, false),
+        ]),
+        "partial"
+    );
+    assert_eq!(
+        overall_level(&[
+            item("amap_tile", true, true),
+            item("overpass", true, true),
+            item("osm_tile", false, false),
+            item("github", false, false),
+        ]),
+        "ok"
+    );
+}
+
+#[test]
+fn mask_proxy_strips_scheme_and_credentials() {
+    use super::cmd_network::mask_proxy;
+
+    assert_eq!(
+        mask_proxy("http://user:pw@127.0.0.1:10808"),
+        "127.0.0.1:10808"
+    );
+    assert_eq!(mask_proxy("socks5://127.0.0.1:1080"), "127.0.0.1:1080");
+}

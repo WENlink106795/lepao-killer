@@ -32,7 +32,7 @@ pub use app_core::dto::*;
 pub use app_core::state::{AppState, CoreState, MumuStatusState};
 
 use app_core::background::{spawn_mumu_background_threads, spawn_ticker_thread};
-use app_core::{cmd_motion, cmd_mumu, cmd_offline, cmd_places, cmd_route};
+use app_core::{cmd_motion, cmd_mumu, cmd_network, cmd_offline, cmd_places, cmd_route};
 use std::sync::{Arc, Mutex};
 use tauri::{Manager, WindowEvent};
 
@@ -121,6 +121,9 @@ pub fn run() {
             cmd_offline::offline_download_start,
             cmd_offline::offline_download_status,
             cmd_offline::offline_download_cancel,
+            cmd_network::probe_network,
+            provisioner::update_check::check_update,
+            provisioner::update_check::download_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Lepao Killer Tauri application");

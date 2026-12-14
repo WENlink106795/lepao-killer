@@ -17,11 +17,21 @@ import { LeftRail } from './components/LeftRail';
 import { MapWorkbench } from './components/MapWorkbench';
 import { RightRail } from './components/RightRail';
 import { TitleBar } from './components/TitleBar';
+import { publishUpdateInfo, subscribeUpdateInfo } from './components/rail/UpdateSection';
 import { useKeyboardControls } from './hooks/useKeyboardControls';
 import { useAutoSnap } from './hooks/useAutoSnap';
 import { formatErr, useWorkbenchActions, type ToastAction } from './hooks/useWorkbenchActions';
 import { hasResumableProgress } from './runState';
-import type { AccentId, AppState, LatLon, MapLayerId, NavTab, PreflightReport } from './types';
+import type {
+  AccentId,
+  AppState,
+  LatLon,
+  MapLayerId,
+  NavTab,
+  NetworkReport,
+  PreflightReport,
+  UpdateInfo,
+} from './types';
 
 function readStorageFlag(key: string, defaultVal: boolean): boolean {
   try {
@@ -60,6 +70,10 @@ export default function App() {
   const [focusRequest, setFocusRequest] = useState<{ target: LatLon; zoom?: number; seq: number } | null>(null);
   const [tileCacheEpoch, setTileCacheEpoch] = useState(0);
   const focusSeqRef = useRef(0);
+  const [networkReport, setNetworkReport] = useState<NetworkReport | null>(null);
+  const [networkProbing, setNetworkProbing] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
+  const silentUpdateCheckedRef = useRef(false);
 
   const showToast = useCallback(
     (
@@ -135,6 +149,37 @@ export default function App() {
     const timer = window.setInterval(() => void poll(), app?.tick.running ? 160 : 380);
     return () => { cancelled = true; window.clearInterval(timer); };
   }, [app?.tick.running]);
+
+  useEffect(() => subscribeUpdateInfo(setUpdateInfo), []);
+
+  const runNetworkProbe = useCallback((force: boolean) => {
+    setNetworkProbing(true);
+    void api
+      .probe_network({ force })
+      .then((report) => {
+        setNetworkReport(report);
+        const githubOk = report.items.some((item) => item.id === 'github' && item.ok);
+        if (githubOk && !silentUpdateCheckedRef.current) {
+          silentUpdateCheckedRef.current = true;
+          void api
+            .check_update()
+            .then((info) => {
+              publishUpdateInfo(info);
+            })
+            .catch(() => undefined);
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => setNetworkProbing(false));
+  }, []);
+
+  const appLoaded = Boolean(app);
+  useEffect(() => {
+    if (!appLoaded) return;
+    runNetworkProbe(false);
+    const timer = window.setInterval(() => runNetworkProbe(true), 10 * 60 * 1000);
+    return () => window.clearInterval(timer);
+  }, [appLoaded, runNetworkProbe]);
 
   const actions = useWorkbenchActions({
     app,
@@ -256,6 +301,11 @@ export default function App() {
         accent={app.uiPrefs.accent}
         colorMode={app.uiPrefs.colorMode}
         reconnecting={reconnecting}
+        network={networkReport}
+        networkProbing={networkProbing}
+        onReprobeNetwork={() => runNetworkProbe(true)}
+        updateInfo={updateInfo}
+        onOpenUpdate={() => setActiveTab('system')}
         onToggleSimMode={actions.handleToggleSimMode}
         onChangeAccent={(accent: AccentId) => actions.updateUiPrefs({ ...app.uiPrefs, accent })}
         onToggleColorMode={() => actions.updateUiPrefs({ ...app.uiPrefs, colorMode: app.uiPrefs.colorMode === 'dark' ? 'light' : 'dark' })}
@@ -374,7 +424,7 @@ export default function App() {
               res.ok ? 'success' : res.fallback ? 'info' : 'warn',
               res.ok ? `已刷新视野路网（${res.state.roadSummary.label}）` : res.message
             );
-          }, '刷新视野路网失败')}
+          }, '刷新视野路网失败', { slowHintMs: 5000, slowHintKey: 'refresh-roads' })}
           onRetryTiles={() => void actions.runIpc(async () => {
             const count = await api.retry_failed_tiles();
             showToast('info', count > 0 ? `已触发重试 ${count} 张失败瓦片` : '当前无失败瓦片需要重试');
@@ -410,7 +460,7 @@ export default function App() {
             const r = await api.route_snap_online();
             actions.applyRoute(r);
             showToast('success', `已完成在线贴路重算（${r.snapSource}）`);
-          }, '在线吸附失败')}
+          }, '在线吸附失败', { slowHintMs: 5000, slowHintKey: 'snap-online' })}
           onLoadStadium6={actions.handleLoadStadium6}
           onClearRoute={() => {
             const n = app.route.waypoints.length;

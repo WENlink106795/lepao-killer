@@ -17,8 +17,10 @@ mod snapper;
 mod tests;
 
 pub use amap_walk::set_amap_key;
+pub(crate) use amap_walk::amap_key;
 pub use graph::{default_road_graph, RoadGraph};
 pub use naturalize::naturalize_polyline;
+pub(crate) use osm_cache::OVERPASS_MIRRORS;
 pub use osm_cache::{
     clear_memory_cache, register_extra_road_graph, resolve_cache_dir, road_net_reachable_hint,
 };

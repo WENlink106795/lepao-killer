@@ -15,6 +15,7 @@ mod apk_setup;
 mod http_download;
 mod mumu_setup;
 mod uac;
+pub mod update_check;
 
 #[cfg(test)]
 mod tests;
@@ -33,6 +34,7 @@ pub use apk_setup::{
 };
 pub use http_download::extract_offline_mumu_exe_url;
 pub use mumu_setup::{download_mumu_installer, install_and_configure_mumu};
+pub use update_check::{check_update, download_update};
 
 /// Target Android major version required for MuMu12 provisioning.
 pub const REQUIRED_ANDROID_VERSION: &str = "12";

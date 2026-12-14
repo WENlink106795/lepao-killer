@@ -19,7 +19,8 @@ import {
   X,
 } from 'lucide-react';
 import { isTauriRuntime } from '../api';
-import type { AccentId, ColorMode, MumuStatus, NavTab } from '../types';
+import { NetworkBadge } from './NetworkBadge';
+import type { AccentId, ColorMode, MumuStatus, NavTab, NetworkReport, UpdateInfo } from '../types';
 
 export const ACCENT_PRESETS: Array<{ id: AccentId; label: string; color: string }> = [
   { id: 'fog-blue', label: '雾蓝', color: '#4f8df7' },
@@ -46,6 +47,11 @@ interface TitleBarProps {
   accent: AccentId;
   colorMode: ColorMode;
   reconnecting: boolean;
+  network: NetworkReport | null;
+  networkProbing: boolean;
+  onReprobeNetwork: () => void;
+  updateInfo: UpdateInfo | null;
+  onOpenUpdate: () => void;
   onToggleSimMode: () => void;
   onChangeAccent: (accent: AccentId) => void;
   onToggleColorMode: () => void;
@@ -61,6 +67,11 @@ export function TitleBar({
   accent,
   colorMode,
   reconnecting,
+  network,
+  networkProbing,
+  onReprobeNetwork,
+  updateInfo,
+  onOpenUpdate,
   onToggleSimMode,
   onChangeAccent,
   onToggleColorMode,
@@ -152,6 +163,25 @@ export function TitleBar({
       </div>
 
       <div className="titlebar-actions">
+        <NetworkBadge
+          report={network}
+          probing={networkProbing}
+          onReprobe={onReprobeNetwork}
+        />
+
+        {updateInfo?.hasUpdate && (
+          <button
+            type="button"
+            className="status-pill is-clickable is-accent"
+            onClick={onOpenUpdate}
+            data-tip-title={`发现新版本 v${updateInfo.latest}`}
+            data-tip="点击打开「设备与配置」查看版本说明并下载便携更新包。"
+          >
+            <span className="pill-dot" />
+            新版本 v{updateInfo.latest}
+          </button>
+        )}
+
         <span
           className={`status-pill ${statusTone}`}
           data-tip-title="模拟器连接状态"

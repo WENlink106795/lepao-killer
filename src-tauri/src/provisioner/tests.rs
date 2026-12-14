@@ -159,3 +159,106 @@ fn constants_match_locked_spec() {
         "https://mumu.nie.netease.com/api/dl/win?channel=gw-win"
     );
 }
+
+#[test]
+fn pick_latest_release_ignores_apk_draft_prerelease() {
+    use super::update_check::pick_latest_release;
+
+    let releases = serde_json::json!([
+        {
+            "tag_name": "apk-v4.3.1",
+            "draft": false,
+            "prerelease": false,
+            "published_at": "2026-12-01T00:00:00Z",
+            "body": "APK asset tag",
+            "html_url": "https://github.com/WENlink106795/lepao-killer/releases/tag/apk-v4.3.1",
+            "assets": []
+        },
+        {
+            "tag_name": "v1.4.0",
+            "draft": true,
+            "prerelease": false,
+            "published_at": "2026-12-14T00:00:00Z",
+            "body": "Draft release",
+            "html_url": "https://github.com/WENlink106795/lepao-killer/releases/tag/v1.4.0",
+            "assets": []
+        },
+        {
+            "tag_name": "v1.3.0",
+            "draft": false,
+            "prerelease": true,
+            "published_at": "2026-12-13T00:00:00Z",
+            "body": "Pre-release",
+            "html_url": "https://github.com/WENlink106795/lepao-killer/releases/tag/v1.3.0",
+            "assets": []
+        },
+        {
+            "tag_name": "v1.2.4",
+            "draft": false,
+            "prerelease": false,
+            "published_at": "2026-12-10T00:00:00Z",
+            "body": "Previous release",
+            "html_url": "https://github.com/WENlink106795/lepao-killer/releases/tag/v1.2.4",
+            "assets": []
+        },
+        {
+            "tag_name": "v1.2.10",
+            "draft": false,
+            "prerelease": false,
+            "published_at": "2026-12-12T00:00:00Z",
+            "body": "Latest stable",
+            "html_url": "https://github.com/WENlink106795/lepao-killer/releases/tag/v1.2.10",
+            "assets": [
+                {
+                    "name": "lepao-killer-v1.2.10-win64-portable.zip",
+                    "browser_download_url": "https://example.invalid/lepao-killer-v1.2.10-win64-portable.zip"
+                },
+                {
+                    "name": "SHA256SUMS.txt",
+                    "browser_download_url": "https://example.invalid/SHA256SUMS.txt"
+                }
+            ]
+        }
+    ]);
+
+    let picked = pick_latest_release(&releases).expect("should pick v1.2.10");
+    assert_eq!(picked.version, "1.2.10");
+    assert_eq!(
+        picked.zip_url.as_deref(),
+        Some("https://example.invalid/lepao-killer-v1.2.10-win64-portable.zip")
+    );
+    assert_eq!(
+        picked.sums_url.as_deref(),
+        Some("https://example.invalid/SHA256SUMS.txt")
+    );
+}
+
+#[test]
+fn semver_gt_handles_multi_digit() {
+    use super::update_check::semver_gt;
+
+    assert!(semver_gt("1.2.10", "1.2.9"));
+    assert!(!semver_gt("1.2.4", "1.2.4"));
+    assert!(semver_gt("1.10.0", "1.9.9"));
+}
+
+#[test]
+fn find_sha256_in_sums_file() {
+    use super::update_check::find_sha256_for;
+
+    let hash_a = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let hash_b = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+    let sums = format!(
+        "{hash_a}  lepao-killer-v1.3.0-win64-portable.zip\n{hash_b} *budao-lepao-4.3.1.apk\n"
+    );
+
+    assert_eq!(
+        find_sha256_for(&sums, "lepao-killer-v1.3.0-win64-portable.zip").as_deref(),
+        Some(hash_a)
+    );
+    assert_eq!(
+        find_sha256_for(&sums, "budao-lepao-4.3.1.apk").as_deref(),
+        Some(hash_b)
+    );
+    assert_eq!(find_sha256_for(&sums, "nonexistent.zip"), None);
+}

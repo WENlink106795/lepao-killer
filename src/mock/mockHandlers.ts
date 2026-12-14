@@ -4,7 +4,17 @@
  */
 
 import { formatPaceS, wgs84ToGcj02 } from '../geo';
-import type { FavoriteSpot, LoopType, PaceConfig, PreflightReport, PresetEntry, RouteMode, UiPrefs } from '../types';
+import type {
+  FavoriteSpot,
+  LoopType,
+  NetworkReport,
+  PaceConfig,
+  PreflightReport,
+  PresetEntry,
+  RouteMode,
+  UiPrefs,
+  UpdateInfo,
+} from '../types';
 import {
   advanceMockTick,
   appendMockLog,
@@ -373,6 +383,32 @@ const MOCK_HANDLERS: Record<string, MockHandler> = {
   apply_anti_update: (m) => { appendMockLog(m, 'success', '已锁定防自动更新规则 (预览)'); return { ok: true, title: '防自动更新已锁定', detail: 'REQUEST_INSTALL_PACKAGES=deny, auto_update_apps=0', logs: [] }; },
   save_ui_prefs: (m, a) => { m.state.uiPrefs = { ...(a.prefs as UiPrefs) }; return structuredClone(m.state.uiPrefs); },
   clear_logs: (m) => { m.state.tick.logs = []; return structuredClone(m.state.tick); },
+  probe_network: (): NetworkReport => ({
+    overall: 'ok',
+    proxy: null,
+    forceDirect: false,
+    checkedAt: nowTimeStr(),
+    items: [
+      { id: 'amap_tile', label: '高德底图', ok: true, latencyMs: 48, viaProxy: false, counted: true, note: '' },
+      { id: 'osm_tile', label: 'OSM 底图', ok: true, latencyMs: 185, viaProxy: false, counted: false, note: '' },
+      { id: 'overpass', label: 'OSM 路网', ok: true, latencyMs: 260, viaProxy: false, counted: true, note: '' },
+      { id: 'osrm_foot', label: '步行路由吸附', ok: true, latencyMs: 210, viaProxy: false, counted: true, note: '' },
+      { id: 'photon', label: '免 Key 搜地名', ok: true, latencyMs: 320, viaProxy: false, counted: true, note: '' },
+      { id: 'github', label: 'GitHub（检查更新）', ok: true, latencyMs: 195, viaProxy: false, counted: false, note: '' },
+    ],
+  }),
+  check_update: (): UpdateInfo => ({
+    current: '1.2.4',
+    latest: '1.2.4',
+    hasUpdate: false,
+    publishedAt: '',
+    notes: '',
+    htmlUrl: 'https://github.com/WENlink106795/lepao-killer/releases',
+    downloadable: false,
+  }),
+  download_update: () => {
+    throw new Error('浏览器预览模式不支持下载更新');
+  },
 };
 
 /** Executes a mock Tauri IPC command against the in-memory browser sandbox. */

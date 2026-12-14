@@ -300,3 +300,31 @@ export interface LocateGpsResponse {
   location: LocateGpsResult;
   state: AppState;
 }
+
+export interface NetProbeItem {
+  id: string;
+  label: string;
+  ok: boolean;
+  latencyMs: number | null;
+  viaProxy: boolean;
+  counted: boolean;
+  note: string;
+}
+
+export interface NetworkReport {
+  overall: 'ok' | 'partial' | 'bad';
+  proxy: string | null;
+  forceDirect: boolean;
+  items: NetProbeItem[];
+  checkedAt: string;
+}
+
+export interface UpdateInfo {
+  current: string;
+  latest: string;
+  hasUpdate: boolean;
+  publishedAt: string;
+  notes: string;
+  htmlUrl: string;
+  downloadable: boolean;
+}

@@ -20,7 +20,7 @@ const TILE_FAIL_COOLDOWN_S: f64 = 60.0;
 const ROAD_NET_UNREACHABLE_COOLDOWN_S: u64 = 120;
 
 const OSM_MAP_API_URL: &str = "https://api.openstreetmap.org/api/0.6/map.json";
-const OVERPASS_MIRRORS: &[&str] = &[
+pub(crate) const OVERPASS_MIRRORS: &[&str] = &[
     "https://overpass-api.de/api/interpreter",
     "https://overpass.kumi.systems/api/interpreter",
     "https://maps.mail.ru/osm/tools/overpass/api/interpreter",

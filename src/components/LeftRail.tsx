@@ -25,6 +25,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
+import { withProxyHint } from '../hooks/useWorkbenchActions';
 import type {
   CampusProfile,
   FavoriteSpot,
@@ -128,7 +129,7 @@ export function LeftRail(props: LeftRailProps) {
       setSearchResults(res);
     } catch (err: unknown) {
       setSearchResults([]);
-      setSearchError(typeof err === 'string' ? err : '地名搜索失败，请检查网络或直接用省-市-区选区');
+      setSearchError(withProxyHint(typeof err === 'string' ? err : '地名搜索失败，请检查网络或直接用省-市-区选区'));
     } finally {
       setSearching(false);
     }

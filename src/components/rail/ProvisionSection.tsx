@@ -6,6 +6,7 @@
 import { useEffect, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Download, Upload, Wrench, XCircle } from 'lucide-react';
 import type { CampusProfile, LatLon, PreflightReport } from '../../types';
+import { UpdateSection } from './UpdateSection';
 
 interface ProvisionSectionProps {
   campus: CampusProfile;
@@ -142,6 +143,8 @@ export function ProvisionSection(props: ProvisionSectionProps) {
           <button type="button" className="btn btn-secondary btn-xs" onClick={props.onClearTileCache}>清空瓦片缓存</button>
         </div>
       </section>
+
+      <UpdateSection />
     </>
   );
 }

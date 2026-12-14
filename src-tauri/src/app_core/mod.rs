@@ -3,6 +3,7 @@
 pub mod background;
 pub mod cmd_motion;
 pub mod cmd_mumu;
+pub mod cmd_network;
 pub mod cmd_offline;
 pub mod cmd_places;
 pub mod cmd_route;

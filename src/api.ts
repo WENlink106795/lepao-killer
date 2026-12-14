@@ -14,6 +14,7 @@ import type {
   LocateGpsResponse,
   LoopType,
   MapLayerId,
+  NetworkReport,
   PaceConfig,
   PlaceSearchResult,
   PreflightReport,
@@ -25,6 +26,7 @@ import type {
   TickState,
   TileFetchResult,
   UiPrefs,
+  UpdateInfo,
 } from './types';
 
 export {
@@ -182,4 +184,8 @@ export const api = {
   apply_anti_update: (): Promise<ProvisionActionResult> => ipc('apply_anti_update'),
   save_ui_prefs: (args: { prefs: UiPrefs }): Promise<UiPrefs> => ipc('save_ui_prefs', args),
   clear_logs: (): Promise<TickState> => ipc('clear_logs'),
+  probe_network: (args?: { force?: boolean }): Promise<NetworkReport> =>
+    ipc('probe_network', args ?? {}),
+  check_update: (): Promise<UpdateInfo> => ipc('check_update'),
+  download_update: (): Promise<string> => ipc('download_update'),
 };

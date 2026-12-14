@@ -552,3 +552,40 @@ impl From<OfflineJobStatus> for OfflineJobStatusDto {
         }
     }
 }
+
+/// Single network endpoint reachability probe item DTO.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetProbeItemDto {
+    pub id: String,
+    pub label: String,
+    pub ok: bool,
+    pub latency_ms: Option<u64>,
+    pub via_proxy: bool,
+    pub counted: bool,
+    pub note: String,
+}
+
+/// Aggregated network probe report DTO.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkReportDto {
+    pub overall: String,
+    pub proxy: Option<String>,
+    pub force_direct: bool,
+    pub items: Vec<NetProbeItemDto>,
+    pub checked_at: String,
+}
+
+/// GitHub Release update check metadata DTO.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateInfoDto {
+    pub current: String,
+    pub latest: String,
+    pub has_update: bool,
+    pub published_at: String,
+    pub notes: String,
+    pub html_url: String,
+    pub downloadable: bool,
+}

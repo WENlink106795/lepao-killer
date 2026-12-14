@@ -23,15 +23,25 @@ import type {
 export type ToastLevel = 'success' | 'warn' | 'danger' | 'info';
 export type ToastAction = { label: string; onClick: () => void };
 
+const NET_ERR_RE = /(超时|timed? ?out|timeout|连接失败|error sending request|dns|network|网络|无法连接|connection)/i;
+const slowHintShownKeys = new Set<string>();
+
+/** 网络类错误统一追加代理建议；已包含「代理」二字的不重复追加。 */
+export function withProxyHint(msg: string): string {
+  if (!NET_ERR_RE.test(msg) || msg.includes('代理')) return msg;
+  return `${msg}（大陆直连较慢，可开启代理软件优化）`;
+}
+
 /** Formats unknown Tauri/JS errors into a concise user-facing string. */
 export function formatErr(err: unknown, fallback = '操作失败'): string {
-  if (typeof err === 'string' && err.trim()) return err;
-  if (err instanceof Error && err.message.trim()) return err.message;
-  if (err && typeof err === 'object' && 'message' in err) {
+  let raw = fallback;
+  if (typeof err === 'string' && err.trim()) raw = err;
+  else if (err instanceof Error && err.message.trim()) raw = err.message;
+  else if (err && typeof err === 'object' && 'message' in err) {
     const msg = (err as { message?: unknown }).message;
-    if (typeof msg === 'string' && msg.trim()) return msg;
+    if (typeof msg === 'string' && msg.trim()) raw = msg;
   }
-  return fallback;
+  return withProxyHint(raw);
 }
 
 interface UseWorkbenchActionsParams {
@@ -75,12 +85,31 @@ export function useWorkbenchActions({
   }, [setApp]);
 
   const runIpc = useCallback(
-    async <T,>(fn: () => Promise<T>, fallbackErr: string): Promise<T | undefined> => {
+    async <T,>(
+      fn: () => Promise<T>,
+      fallbackErr: string,
+      opts?: { slowHintMs?: number; slowHintKey?: string }
+    ): Promise<T | undefined> => {
+      let slowTimer: number | undefined;
+      if (opts?.slowHintMs && opts.slowHintMs > 0) {
+        const key = opts.slowHintKey;
+        if (!key || !slowHintShownKeys.has(key)) {
+          slowTimer = window.setTimeout(() => {
+            if (key) {
+              if (slowHintShownKeys.has(key)) return;
+              slowHintShownKeys.add(key);
+            }
+            showToast('info', '网络较慢，请稍候…（大陆直连较慢，可开启代理软件优化）');
+          }, opts.slowHintMs);
+        }
+      }
       try {
         return await fn();
       } catch (err: unknown) {
         showToast('warn', formatErr(err, fallbackErr));
         return undefined;
+      } finally {
+        if (slowTimer !== undefined) window.clearTimeout(slowTimer);
       }
     },
     [showToast]
