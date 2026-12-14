@@ -1,11 +1,12 @@
 //! Tile layer normalization, Fluent Dark color filter, PNG encoding, and HTTP tile fetching.
 
+use crate::net::{block_on, clients, NetRoute};
 use image::codecs::png::PngEncoder;
 use image::{imageops, ImageEncoder, Rgba, RgbaImage};
-use std::sync::OnceLock;
 use std::time::Duration;
 
-const TILE_TIMEOUT_SECS: u64 = 5;
+const TILE_CONNECT_SECS: u64 = 4;
+const TILE_TIMEOUT_SECS: u64 = 8;
 
 const AMAP_VEC_URL: &str =
     "https://webrd0{sub}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}";
@@ -14,8 +15,6 @@ const AMAP_SAT_URL: &str =
 const AMAP_SAT_OVERLAY_URL: &str =
     "https://webst0{sub}.is.autonavi.com/appmaptile?style=8&x={x}&y={y}&z={z}";
 const OSM_TILE_URL: &str = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
-
-static HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 
 /// Normalize layer alias (`"dark"` -> `"amap_dark"`).
 pub fn normalize_layer(layer: &str) -> Option<&'static str> {
@@ -66,41 +65,6 @@ pub fn encode_rgba_png(img: &RgbaImage) -> Result<Vec<u8>, String> {
     Ok(buf)
 }
 
-fn http_client() -> &'static reqwest::Client {
-    HTTP_CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(TILE_TIMEOUT_SECS))
-            .timeout(Duration::from_secs(TILE_TIMEOUT_SECS))
-            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) LepaoConsole/3.0")
-            .build()
-            .unwrap_or_else(|_| {
-                reqwest::Client::builder()
-                    .no_proxy()
-                    .connect_timeout(Duration::from_secs(TILE_TIMEOUT_SECS))
-                    .timeout(Duration::from_secs(TILE_TIMEOUT_SECS))
-                    .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) LepaoConsole/3.0")
-                    .build()
-                    .expect("reqwest client build")
-            })
-    })
-}
-
-fn run_http_future<F, T>(fut: F) -> Result<T, String>
-where
-    F: std::future::Future<Output = Result<T, String>> + Send + 'static,
-    T: Send + 'static,
-{
-    std::thread::spawn(move || {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| format!("tokio runtime init failed: {e}"))?;
-        rt.block_on(fut)
-    })
-    .join()
-    .map_err(|_| "tile http worker thread panicked".to_string())?
-}
-
 fn format_tile_url(tpl: &str, z: u32, x: u32, y: u32) -> String {
     let sub = (x.wrapping_add(y) % 4) + 1;
     tpl.replace("{sub}", &sub.to_string())
@@ -109,19 +73,28 @@ fn format_tile_url(tpl: &str, z: u32, x: u32, y: u32) -> String {
         .replace("{y}", &y.to_string())
 }
 
-fn download_bytes(url: &str) -> Result<Vec<u8>, String> {
+fn download_bytes(url: &str, route: NetRoute) -> Result<Vec<u8>, String> {
     let url_owned = url.to_string();
-    let client = http_client().clone();
-    run_http_future(async move {
-        let req = client
-            .get(&url_owned)
-            .timeout(Duration::from_secs(TILE_TIMEOUT_SECS));
-        let resp = req.send().await.map_err(|e| e.to_string())?;
-        if !resp.status().is_success() {
-            return Err(format!("HTTP {}", resp.status().as_u16()));
+    let candidates = clients(route, TILE_CONNECT_SECS, TILE_TIMEOUT_SECS);
+    if candidates.is_empty() {
+        return Err("无法构建瓦片 HTTP 客户端".to_string());
+    }
+    block_on(async move {
+        let mut last_err = "瓦片下载失败".to_string();
+        for (client, _via_proxy) in candidates {
+            let req = client
+                .get(&url_owned)
+                .timeout(Duration::from_secs(TILE_TIMEOUT_SECS));
+            match req.send().await {
+                Ok(resp) if resp.status().is_success() => match resp.bytes().await {
+                    Ok(bytes) => return Ok(bytes.to_vec()),
+                    Err(e) => last_err = e.to_string(),
+                },
+                Ok(resp) => last_err = format!("HTTP {}", resp.status().as_u16()),
+                Err(e) => last_err = e.to_string(),
+            }
         }
-        let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
-        Ok(bytes.to_vec())
+        Err(last_err)
     })
 }
 
@@ -132,10 +105,10 @@ fn decode_rgba(raw: &[u8], err_prefix: &str) -> Result<RgbaImage, String> {
 
 fn download_amap_sat(z: u32, x: u32, y: u32) -> Result<Vec<u8>, String> {
     let base_url = format_tile_url(AMAP_SAT_URL, z, x, y);
-    let raw_base = download_bytes(&base_url)?;
+    let raw_base = download_bytes(&base_url, NetRoute::DirectFirst)?;
     let mut base = decode_rgba(&raw_base, "解码卫星底图失败")?;
     let overlay_url = format_tile_url(AMAP_SAT_OVERLAY_URL, z, x, y);
-    if let Ok(raw_overlay) = download_bytes(&overlay_url) {
+    if let Ok(raw_overlay) = download_bytes(&overlay_url, NetRoute::DirectFirst) {
         if let Ok(overlay_dyn) = image::load_from_memory(&raw_overlay) {
             let overlay = overlay_dyn.to_rgba8();
             if overlay.dimensions() == base.dimensions() {
@@ -150,20 +123,20 @@ pub(crate) fn download_and_process(layer: &str, z: u32, x: u32, y: u32) -> Resul
     match layer {
         "amap_dark" => {
             let url = format_tile_url(AMAP_VEC_URL, z, x, y);
-            let raw = download_bytes(&url)?;
+            let raw = download_bytes(&url, NetRoute::DirectFirst)?;
             let img = decode_rgba(&raw, "解码瓦片失败")?;
             encode_rgba_png(&apply_dark_map_filter(&img))
         }
         "amap_vec" => {
             let url = format_tile_url(AMAP_VEC_URL, z, x, y);
-            let raw = download_bytes(&url)?;
+            let raw = download_bytes(&url, NetRoute::DirectFirst)?;
             let img = decode_rgba(&raw, "解码瓦片失败")?;
             encode_rgba_png(&img)
         }
         "amap_sat" => download_amap_sat(z, x, y),
         "osm" => {
             let url = format_tile_url(OSM_TILE_URL, z, x, y);
-            let raw = download_bytes(&url)?;
+            let raw = download_bytes(&url, NetRoute::ProxyFirst)?;
             let img = decode_rgba(&raw, "解码 OSM 瓦片失败")?;
             encode_rgba_png(&img)
         }

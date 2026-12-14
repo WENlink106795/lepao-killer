@@ -1,4 +1,3 @@
-// @ts-ignore vitest 正在由 T2 并行接入；合并 T2 后可移除此行
 import { describe, expect, it } from 'vitest';
 import {
   cruiseButtonState,

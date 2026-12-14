@@ -18,13 +18,9 @@ import { MapWorkbench } from './components/MapWorkbench';
 import { RightRail } from './components/RightRail';
 import { TitleBar } from './components/TitleBar';
 import { useKeyboardControls } from './hooks/useKeyboardControls';
-<<<<<<< HEAD
+import { useAutoSnap } from './hooks/useAutoSnap';
 import { formatErr, useWorkbenchActions, type ToastAction } from './hooks/useWorkbenchActions';
 import { hasResumableProgress } from './runState';
-=======
-import { useAutoSnap } from './hooks/useAutoSnap';
-import { formatErr, useWorkbenchActions } from './hooks/useWorkbenchActions';
->>>>>>> f109d9a (feat(T1): 支持大陆直连路网步行吸附与Photon搜索)
 import type { AccentId, AppState, LatLon, MapLayerId, NavTab, PreflightReport } from './types';
 
 function readStorageFlag(key: string, defaultVal: boolean): boolean {
