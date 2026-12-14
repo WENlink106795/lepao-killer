@@ -187,6 +187,9 @@ fn pick_protocol_proxy(raw: &str) -> Option<&str> {
 
 #[cfg(windows)]
 pub(crate) fn detect_system_proxy_url() -> Option<String> {
+    if crate::net::force_direct() {
+        return None;
+    }
     for key in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"] {
         if let Some(parsed) = std::env::var(key).ok().and_then(|v| parse_windows_proxy_server(&v)) {
             return Some(parsed);
@@ -259,6 +262,9 @@ fn read_windows_registry_proxy() -> Option<String> {
 
 #[cfg(not(windows))]
 pub(crate) fn detect_system_proxy_url() -> Option<String> {
+    if crate::net::force_direct() {
+        return None;
+    }
     for key in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"] {
         if let Some(parsed) = std::env::var(key).ok().and_then(|v| parse_windows_proxy_server(&v)) {
             return Some(parsed);

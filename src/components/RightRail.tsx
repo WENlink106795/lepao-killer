@@ -91,6 +91,20 @@ function TargetKmInput({ value, onCommit }: { value: number; onCommit: (km: numb
   );
 }
 
+const SNAP_SOURCE_LABEL: Record<string, string> = {
+  campus: '校区路网',
+  cache: '本地缓存路网',
+  amap_walk: '高德步行',
+  osrm_foot: '在线步行路由',
+  osrm_car: '在线车道路由（非步行）',
+  overpass: 'OSM 路网',
+  osm: 'OSM 路网',
+  mixed: '多源混合',
+  raw: '未吸附',
+  none: '未吸附',
+  stadium: '标准操场',
+};
+
 interface RightRailProps {
   activeTab: NavTab;
   app: AppState;
@@ -99,6 +113,7 @@ interface RightRailProps {
   preflight: PreflightReport | null;
   busyAction: string | null;
   teleportLocked?: boolean;
+  autoSnapping?: boolean;
   onToggleHideCursorOnTip: (next: boolean) => void;
   onOpenGuide: () => void;
   onEmergencyStop: () => void;
@@ -254,7 +269,10 @@ export function RightRail(props: RightRailProps) {
                 <div className="mono tabular-nums" style={{ color: 'var(--text-primary)', fontWeight: 600 }}>
                   单圈 {Math.round(route.inspect.lapDistanceM)} m · 约 {route.inspect.laps} 圈 · 预计 {formatDuration(route.inspect.estDurationS)}
                 </div>
-                <div style={{ fontSize: '0.66rem', color: 'var(--text-tertiary)', marginTop: 2 }}>路网源：{route.snapSource}</div>
+                <div style={{ fontSize: '0.66rem', color: 'var(--text-tertiary)', marginTop: 2 }}>
+                  路网源：{SNAP_SOURCE_LABEL[route.snapSource] ?? route.snapSource}
+                  {props.autoSnapping ? ' · 正在在线贴路…' : ''}
+                </div>
               </div>
             </div>
 

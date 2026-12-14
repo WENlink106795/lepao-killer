@@ -1,8 +1,8 @@
 //! OSM/Overpass road tile fetcher, disk/memory tile cache, and sideloaded campus graph registry.
 
 use super::graph::{graph_from_json_value, is_excluded_highway, RawWay, RoadGraph};
-use super::osrm::{http_client, run_http_future};
 use crate::geo::LatLon;
+use crate::net::{self, NetRoute};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -12,19 +12,29 @@ use std::time::{Duration, Instant};
 
 const TILE_STEP_DEG: f64 = 0.01;
 const TILE_MARGIN_DEG: f64 = 0.002;
-const OSM_TIMEOUT_S: u64 = 4;
-const OVERPASS_TIMEOUT_S: u64 = 4;
+const OSM_TIMEOUT_S: u64 = 12;
+const OVERPASS_CONNECT_S: u64 = 3;
+const OVERPASS_TOTAL_S: u64 = 20;
+const OVERPASS_SERVER_TIMEOUT_S: u64 = 25;
 const TILE_FAIL_COOLDOWN_S: f64 = 60.0;
+const ROAD_NET_UNREACHABLE_COOLDOWN_S: u64 = 120;
 
 const OSM_MAP_API_URL: &str = "https://api.openstreetmap.org/api/0.6/map.json";
-const OVERPASS_API_URL: &str = "https://overpass-api.de/api/interpreter";
+const OVERPASS_MIRRORS: &[&str] = &[
+    "https://overpass-api.de/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter",
+    "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
+    "https://overpass.private.coffee/api/interpreter",
+];
 
 pub(crate) struct RoadCacheState {
     pub(crate) extra_graphs: HashMap<String, Arc<RoadGraph>>,
     pub(crate) tile_mem_cache: HashMap<(String, i32, i32), Option<Arc<RoadGraph>>>,
     pub(crate) tile_fail_cache: HashMap<(String, i32, i32), Instant>,
     pub(crate) osrm_nearest_cache: HashMap<(i64, i64, i64), Option<(LatLon, String)>>,
-    pub(crate) osrm_route_cache: HashMap<(i64, i64, i64, i64, i64), Option<Vec<LatLon>>>,
+    pub(crate) osrm_route_cache: HashMap<(i64, i64, i64, i64, i64), Option<(Vec<LatLon>, &'static str)>>,
+    pub(crate) amap_route_cache: HashMap<(i64, i64, i64, i64, i64), Option<Vec<LatLon>>>,
+    pub(crate) net_unreachable_until: Option<Instant>,
 }
 
 impl RoadCacheState {
@@ -35,6 +45,8 @@ impl RoadCacheState {
             tile_fail_cache: HashMap::new(),
             osrm_nearest_cache: HashMap::new(),
             osrm_route_cache: HashMap::new(),
+            amap_route_cache: HashMap::new(),
+            net_unreachable_until: None,
         }
     }
 }
@@ -53,7 +65,17 @@ pub fn clear_memory_cache() {
         guard.tile_fail_cache.clear();
         guard.osrm_nearest_cache.clear();
         guard.osrm_route_cache.clear();
+        guard.amap_route_cache.clear();
+        guard.net_unreachable_until = None;
     }
+}
+
+/// Return `false` if all Overpass mirrors and OSM API recently failed with connect/timeout errors.
+pub fn road_net_reachable_hint() -> bool {
+    cache_state()
+        .lock()
+        .map(|g| g.net_unreachable_until.map_or(true, |u| Instant::now() >= u))
+        .unwrap_or(true)
 }
 
 /// Resolve road tile disk cache directory: explicit `cache_dir` > `LEPAO_ROAD_CACHE_DIR` > `~/.cache/lepao-killer/roads`.
@@ -437,6 +459,126 @@ pub(crate) fn cached_graphs_in_bbox(target_bbox: [f64; 4], cache_path: &Path) ->
     graphs
 }
 
+pub(crate) fn build_overpass_query(bbox: [f64; 4]) -> String {
+    format!(
+        "[out:json][timeout:{OVERPASS_SERVER_TIMEOUT_S}];way[\"highway\"][\"highway\"!~\"motorway|motorway_link|trunk|trunk_link|construction|proposed\"]({:.6},{:.6},{:.6},{:.6});(._;>;);out body;",
+        bbox[0], bbox[1], bbox[2], bbox[3]
+    )
+}
+
+fn overpass_race_classified(query: &str) -> Result<(Vec<Value>, String), (String, bool)> {
+    let clients = net::clients(NetRoute::ProxyFirst, OVERPASS_CONNECT_S, OVERPASS_TOTAL_S);
+    if clients.is_empty() {
+        return Err(("no http client".to_string(), false));
+    }
+    let query_owned = query.to_string();
+    let res = net::block_on(async move {
+        let mut set = tokio::task::JoinSet::new();
+        for (client, _via_proxy) in clients {
+            for &mirror in OVERPASS_MIRRORS {
+                let c = client.clone();
+                let q = query_owned.clone();
+                let url = mirror.to_string();
+                set.spawn(async move {
+                    let resp = match c.post(&url).form(&[("data", q)]).send().await {
+                        Ok(r) => r,
+                        Err(e) => {
+                            let is_net = e.is_connect() || e.is_timeout();
+                            return Err((e.to_string(), is_net));
+                        }
+                    };
+                    if !resp.status().is_success() {
+                        return Err((format!("HTTP {}", resp.status()), false));
+                    }
+                    let val = match resp.json::<Value>().await {
+                        Ok(v) => v,
+                        Err(e) => {
+                            let is_net = e.is_connect() || e.is_timeout();
+                            return Err((e.to_string(), is_net));
+                        }
+                    };
+                    let Some(elements) = val.get("elements").and_then(|v| v.as_array()).cloned() else {
+                        return Err(("overpass response missing elements".to_string(), false));
+                    };
+                    let host = url
+                        .trim_start_matches("https://")
+                        .trim_start_matches("http://")
+                        .split('/')
+                        .next()
+                        .unwrap_or("overpass")
+                        .to_string();
+                    Ok((elements, host))
+                });
+            }
+        }
+
+        let mut last_err = "overpass race failed".to_string();
+        let mut all_net = true;
+        let mut had_attempt = false;
+        while let Some(joined) = set.join_next().await {
+            had_attempt = true;
+            match joined {
+                Ok(Ok(hit)) => {
+                    set.abort_all();
+                    return Ok(Ok(hit));
+                }
+                Ok(Err((err, is_net))) => {
+                    last_err = err;
+                    all_net &= is_net;
+                }
+                Err(e) => {
+                    last_err = e.to_string();
+                    all_net = false;
+                }
+            }
+        }
+        Ok(Err((last_err, had_attempt && all_net)))
+    });
+    match res {
+        Ok(inner) => inner,
+        Err(e) => Err((e, false)),
+    }
+}
+
+/// 并发请求所有 Overpass 镜像（每个镜像 × 每个可用客户端），取第一个返回合法 `elements` 数组的结果，其余立即 abort。
+/// 返回 (elements, 命中的镜像 host)。
+#[allow(dead_code)]
+pub(crate) fn overpass_race(query: &str) -> Result<(Vec<Value>, String), String> {
+    overpass_race_classified(query).map_err(|(e, _)| e)
+}
+
+fn fetch_osm_map_json(osm_url: String) -> Result<Vec<Value>, bool> {
+    let clients = net::clients(NetRoute::ProxyFirst, 3, OSM_TIMEOUT_S);
+    if clients.is_empty() {
+        return Err(false);
+    }
+    let res = net::block_on(async move {
+        let mut all_net = true;
+        let mut had_attempt = false;
+        for (client, _via_proxy) in clients {
+            had_attempt = true;
+            match client.get(&osm_url).send().await {
+                Ok(resp) if resp.status().is_success() => match resp.json::<Value>().await {
+                    Ok(val) => {
+                        if let Some(els) = val.get("elements").and_then(|v| v.as_array()).cloned() {
+                            return Ok(Ok(els));
+                        }
+                        all_net = false;
+                    }
+                    Err(e) => all_net &= e.is_connect() || e.is_timeout(),
+                },
+                Ok(_) => all_net = false,
+                Err(e) => all_net &= e.is_connect() || e.is_timeout(),
+            }
+        }
+        Ok(Err(had_attempt && all_net))
+    });
+    match res {
+        Ok(inner) => inner,
+        Err(_) => Err(false),
+    }
+}
+
 pub(crate) fn fetch_osm_tile(
     cache_path: &Path,
     ilat: i32,
@@ -444,6 +586,12 @@ pub(crate) fn fetch_osm_tile(
 ) -> (Option<Arc<RoadGraph>>, &'static str) {
     let key = (cache_path.to_string_lossy().to_string(), ilat, ilon);
     if let Ok(guard) = cache_state().lock() {
+        if guard
+            .net_unreachable_until
+            .is_some_and(|until| Instant::now() < until)
+        {
+            return (None, "none");
+        }
         if guard
             .tile_fail_cache
             .get(&key)
@@ -454,46 +602,44 @@ pub(crate) fn fetch_osm_tile(
     }
 
     let bbox = tile_bbox(ilat, ilon);
+    let query = build_overpass_query(bbox);
+    let ov_all_net = match overpass_race_classified(&query) {
+        Ok((elements, _host)) => {
+            let payload = parse_osm_elements_to_json(&elements, bbox, "overpass");
+            if let Some(g) = save_tile_cache(cache_path, ilat, ilon, &payload, "overpass") {
+                if let Ok(mut guard) = cache_state().lock() {
+                    guard.net_unreachable_until = None;
+                }
+                return (Some(g), "overpass");
+            }
+            false
+        }
+        Err((_err, all_net)) => all_net,
+    };
+
     let osm_url = format!(
         "{OSM_MAP_API_URL}?bbox={:.6},{:.6},{:.6},{:.6}",
         bbox[1], bbox[0], bbox[3], bbox[2]
     );
-    let client = http_client().clone();
-    let osm_res = run_http_future(async move {
-        let req = client.get(&osm_url).timeout(Duration::from_secs(OSM_TIMEOUT_S));
-        let resp = req.send().await.map_err(|e| e.to_string())?;
-        resp.json::<Value>().await.map_err(|e| e.to_string())
-    });
-
-    if let Some(elements) = osm_res.ok().and_then(|d| d.get("elements").and_then(|v| v.as_array()).cloned()) {
-        let payload = parse_osm_elements_to_json(&elements, bbox, "osm");
-        if let Some(g) = save_tile_cache(cache_path, ilat, ilon, &payload, "osm") {
-            return (Some(g), "osm");
+    let osm_all_net = match fetch_osm_map_json(osm_url) {
+        Ok(elements) => {
+            let payload = parse_osm_elements_to_json(&elements, bbox, "osm");
+            if let Some(g) = save_tile_cache(cache_path, ilat, ilon, &payload, "osm") {
+                if let Ok(mut guard) = cache_state().lock() {
+                    guard.net_unreachable_until = None;
+                }
+                return (Some(g), "osm");
+            }
+            false
         }
-    }
-
-    let query = format!(
-        "[out:json][timeout:3];way[\"highway\"][\"highway\"!~\"motorway|motorway_link|trunk|trunk_link|construction|proposed\"]({:.6},{:.6},{:.6},{:.6});(._;>;);out body;",
-        bbox[0], bbox[1], bbox[2], bbox[3]
-    );
-    let client2 = http_client().clone();
-    let ov_res = run_http_future(async move {
-        let req = client2
-            .post(OVERPASS_API_URL)
-            .timeout(Duration::from_secs(OVERPASS_TIMEOUT_S))
-            .form(&[("data", query)]);
-        let resp = req.send().await.map_err(|e| e.to_string())?;
-        resp.json::<Value>().await.map_err(|e| e.to_string())
-    });
-
-    if let Some(elements) = ov_res.ok().and_then(|d| d.get("elements").and_then(|v| v.as_array()).cloned()) {
-        let payload = parse_osm_elements_to_json(&elements, bbox, "overpass");
-        if let Some(g) = save_tile_cache(cache_path, ilat, ilon, &payload, "overpass") {
-            return (Some(g), "overpass");
-        }
-    }
+        Err(all_net) => all_net,
+    };
 
     if let Ok(mut guard) = cache_state().lock() {
+        if ov_all_net && osm_all_net {
+            guard.net_unreachable_until =
+                Some(Instant::now() + Duration::from_secs(ROAD_NET_UNREACHABLE_COOLDOWN_S));
+        }
         if guard.tile_fail_cache.len() > 2048 {
             guard.tile_fail_cache.clear();
         }

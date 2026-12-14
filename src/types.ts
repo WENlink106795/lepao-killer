@@ -107,6 +107,7 @@ export interface RouteState {
   stadiumOuterLoop: LatLon[];
   detourSegments: DetourWarning[];
   snapSource: string;
+  needsOnlineSnap: boolean;
   canUndo: boolean;
   canRedo: boolean;
   routeSig: string;

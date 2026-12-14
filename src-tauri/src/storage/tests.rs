@@ -238,3 +238,27 @@ fn test_search_place_offline_landmarks_favorites_and_direct_coords() {
         Some("http://127.0.0.1:7891".to_string())
     );
 }
+
+#[test]
+fn photon_feature_parses_name_address_and_wgs84() {
+    let feature = serde_json::json!({
+        "type": "Feature",
+        "geometry": {
+            "type": "Point",
+            "coordinates": [116.3975, 39.9087]
+        },
+        "properties": {
+            "name": "天安门广场",
+            "state": "北京市",
+            "city": "北京市",
+            "district": "东城区",
+            "street": "东长安街"
+        }
+    });
+    let res = super::places::parse_photon_feature(&feature, "天安门").expect("parse photon feature");
+    assert_eq!(res.name, "天安门广场");
+    assert_eq!(res.address, "北京市 北京市 东城区 东长安街");
+    assert!((res.lat - 39.9087).abs() < 1e-6);
+    assert!((res.lon - 116.3975).abs() < 1e-6);
+    assert_eq!(res.source, "photon");
+}

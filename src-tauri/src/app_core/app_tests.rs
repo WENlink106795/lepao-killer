@@ -345,3 +345,29 @@ fn teleport_blocked_only_while_running() {
     assert!(teleport_blocked_reason(true).is_some());
     assert!(teleport_blocked_reason(false).is_none());
 }
+
+#[test]
+fn auto_snap_snapshot_mismatch_is_rejected() {
+    use super::cmd_route::auto_snap_snapshot_matches;
+
+    let mut doc = RouteDocument::new(
+        vec![
+            LatLon::new(39.9087, 116.3975),
+            LatLon::new(39.9097, 116.3990),
+        ],
+        RouteMode::Polyline,
+        LoopType::Closed,
+        true,
+        false,
+    );
+    let wp = doc.waypoints.clone();
+    let ss = doc.segment_snap.clone();
+    assert!(auto_snap_snapshot_matches(&doc, &wp, &ss));
+
+    let mut wp_diff = wp.clone();
+    wp_diff[0].lat += 0.0005;
+    assert!(!auto_snap_snapshot_matches(&doc, &wp_diff, &ss));
+
+    doc.toggle_segment_snap(0).unwrap();
+    assert!(!auto_snap_snapshot_matches(&doc, &wp, &ss));
+}

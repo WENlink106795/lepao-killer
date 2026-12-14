@@ -167,6 +167,7 @@ pub struct RouteStateDto {
     pub stadium_outer_loop: Vec<LatLon>,
     pub detour_segments: Vec<DetourWarningDto>,
     pub snap_source: String,
+    pub needs_online_snap: bool,
     pub can_undo: bool,
     pub can_redo: bool,
     pub route_sig: String,
@@ -311,6 +312,16 @@ pub struct RoadSourceSummaryDto {
     pub label: String,
     pub edge_count: usize,
     pub source_type: String,
+}
+
+/// Response DTO for `refresh_viewport_roads`, carrying fallback state and message.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RefreshRoadsResponseDto {
+    pub state: AppStateDto,
+    pub ok: bool,
+    pub fallback: bool,
+    pub message: String,
 }
 
 /// Geolocation result DTO.

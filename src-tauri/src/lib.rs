@@ -18,6 +18,7 @@ pub mod engine;
 pub mod gait_waveform;
 pub mod geo;
 pub mod mumu;
+pub mod net;
 pub mod ocr;
 pub mod pace_profile;
 pub mod provisioner;
@@ -86,6 +87,7 @@ pub fn run() {
             cmd_route::route_clear,
             cmd_route::route_set_options,
             cmd_route::route_snap_online,
+            cmd_route::route_auto_snap,
             cmd_route::route_load_stadium6,
             cmd_route::route_save_preset,
             cmd_route::route_load_preset,

@@ -1,11 +1,12 @@
 //! Road graph snapping, shortest-path A* routing (sideloaded campus roads + OSM/OSRM cache), and anti-straight naturalization.
 //!
 //! # 路网吸附与安全绕行契约
-//! - **数据源优先级**：本地侧载园区路网（`campus`）> 本地磁盘瓦片缓存（`cache`）> 在线 OSRM 步行路由 > OSM/Overpass 瓦片兜底。
+//! - **数据源优先级**：本地侧载园区路网（`campus`）> 本地磁盘瓦片缓存（`cache`）> 高德步行规划（需 Key）> 在线步行 OSRM（`routed-foot` 主源 / 演示服末位回退）> Overpass 多镜像竞速 / OSM 瓦片兜底。
 //! - **双向图 A* 与绕行比预警**：A* 搜索受 `detour_limit_m` 上限约束防止跨区大绕路，且当吸附长度相对直线超过
 //!   `1.45x` 时记录 `DetourWarning`，供前端提示用户切换对应分段的直连模式。
 //! - **锁顺序不变量**：全局 `CACHE_STATE` `Mutex` 仅包裹内存哈希表查找/插入，严禁在持锁期间发起 HTTP 请求或文件 I/O。
 
+mod amap_walk;
 mod astar;
 mod graph;
 mod naturalize;
@@ -15,14 +16,17 @@ mod snapper;
 #[cfg(test)]
 mod tests;
 
+pub use amap_walk::set_amap_key;
 pub use graph::{default_road_graph, RoadGraph};
 pub use naturalize::naturalize_polyline;
-pub use osm_cache::{clear_memory_cache, register_extra_road_graph, resolve_cache_dir};
+pub use osm_cache::{
+    clear_memory_cache, register_extra_road_graph, resolve_cache_dir, road_net_reachable_hint,
+};
 pub use snapper::{
     get_road_edges_in_bbox, get_road_edges_in_bbox_with_cache, get_road_source_summary,
-    get_road_source_summary_with_cache, refresh_viewport_roads, refresh_viewport_roads_with_cache,
-    snap_point_offline, snap_point_to_road, snap_point_to_road_with_cache,
-    snap_polyline_detailed, snap_polyline_detailed_with_opts,
+    get_road_source_summary_with_cache, prefetch_online_segments, refresh_viewport_roads,
+    refresh_viewport_roads_with_cache, snap_point_offline, snap_point_to_road,
+    snap_point_to_road_with_cache, snap_polyline_detailed, snap_polyline_detailed_with_opts,
 };
 
 use crate::geo::LatLon;
@@ -85,6 +89,7 @@ pub struct RoadSourceSummary {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RefreshRoadsResult {
     pub ok: bool,
+    pub fallback_mode: bool,
     pub fetched_tiles: usize,
     pub edge_count: usize,
     pub source: String,

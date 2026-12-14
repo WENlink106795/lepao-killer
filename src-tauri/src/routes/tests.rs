@@ -189,3 +189,26 @@ fn clear_to_polyline_single_undo_restores_stadium() {
     assert_eq!(doc.mode, RouteMode::Stadium);
     assert_eq!(doc.waypoints.len(), 6);
 }
+
+#[test]
+fn apply_snap_result_silent_keeps_undo_depth() {
+    let mut doc = RouteDocument::default();
+    doc.add_point(39.9087, 116.3975);
+    doc.add_point(39.9097, 116.3990);
+    assert!(doc.can_undo());
+    doc.apply_snap_result_silent(
+        vec![
+            LatLon::new(39.9087, 116.3975),
+            LatLon::new(39.9092, 116.3982),
+            LatLon::new(39.9097, 116.3990),
+        ],
+        vec![],
+        "osrm_foot",
+    );
+    assert_eq!(doc.snap_source, "osrm_foot");
+    assert_eq!(doc.snapped_points.as_ref().map(|p| p.len()), Some(3));
+    assert!(doc.can_undo());
+    // One undo should revert the second add_point directly (silent snap added no undo entry).
+    assert!(doc.undo());
+    assert_eq!(doc.waypoints.len(), 1);
+}

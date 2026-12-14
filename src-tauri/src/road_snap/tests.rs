@@ -163,3 +163,120 @@ fn test_extra_road_graph_and_cached_tile_loading() {
 
     let _ignored_post = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn overpass_query_uses_25s_server_timeout() {
+    let q = super::osm_cache::build_overpass_query([39.90, 116.39, 39.91, 116.40]);
+    assert!(q.contains("[timeout:25]"), "query={q}");
+    assert!(q.contains("way[\"highway\"]"), "query={q}");
+    assert!(q.contains("motorway|motorway_link"), "query={q}");
+}
+
+#[test]
+fn osrm_route_url_prefers_routed_foot() {
+    let p1 = LatLon::new(39.9087, 116.3975);
+    let p2 = LatLon::new(39.9107, 116.4005);
+    let url = super::osrm::osrm_route_url(super::osrm::OSRM_FOOT_BASE, p1, p2);
+    assert!(
+        url.starts_with("https://routing.openstreetmap.de/routed-foot/route/v1/foot/"),
+        "url={url}"
+    );
+    assert!(url.contains("116.397500,39.908700;116.400500,39.910700"), "url={url}");
+}
+
+#[test]
+fn amap_walking_parses_gcj_and_converts_to_wgs84() {
+    use crate::geo::{gcj02_to_wgs84, wgs84_to_gcj02};
+
+    let p1 = LatLon::new(39.908700, 116.397500);
+    let mid = LatLon::new(39.909200, 116.398200);
+    let p2 = LatLon::new(39.909700, 116.399000);
+    let (g1_lat, g1_lon) = wgs84_to_gcj02(p1.lat, p1.lon);
+    let (gm_lat, gm_lon) = wgs84_to_gcj02(mid.lat, mid.lon);
+    let (g2_lat, g2_lon) = wgs84_to_gcj02(p2.lat, p2.lon);
+
+    let sample = serde_json::json!({
+        "status": "1",
+        "infocode": "10000",
+        "route": {
+            "paths": [{
+                "steps": [
+                    { "polyline": format!("{g1_lon:.6},{g1_lat:.6};{gm_lon:.6},{gm_lat:.6}") },
+                    { "polyline": format!("{gm_lon:.6},{gm_lat:.6};{g2_lon:.6},{g2_lat:.6}") }
+                ]
+            }]
+        }
+    });
+
+    let pts = super::amap_walk::parse_amap_walking_json(&sample, p1, p2, 80.0)
+        .expect("should parse valid amap walking response");
+    assert_eq!(pts.len(), 3);
+    let (exp_lat, exp_lon) = gcj02_to_wgs84(
+        (g1_lat * 1e6).round() / 1e6,
+        (g1_lon * 1e6).round() / 1e6,
+    );
+    assert!((pts[0].lat - exp_lat).abs() < 1e-6);
+    assert!((pts[0].lon - exp_lon).abs() < 1e-6);
+}
+
+#[test]
+fn amap_walking_rejects_bad_infocode() {
+    let p1 = LatLon::new(39.9087, 116.3975);
+    let p2 = LatLon::new(39.9097, 116.3990);
+    let sample = serde_json::json!({
+        "status": "1",
+        "infocode": "10001",
+        "route": {
+            "paths": [{
+                "steps": [{ "polyline": "116.4037,39.9101;116.4052,39.9111" }]
+            }]
+        }
+    });
+    assert!(super::amap_walk::parse_amap_walking_json(&sample, p1, p2, 80.0).is_none());
+}
+
+#[test]
+fn needs_online_snap_true_without_local_graph() {
+    struct EnvRestore(&'static str, Option<String>);
+    impl Drop for EnvRestore {
+        fn drop(&mut self) {
+            match &self.1 {
+                Some(v) => std::env::set_var(self.0, v),
+                None => std::env::remove_var(self.0),
+            }
+        }
+    }
+
+    let tmp = std::env::temp_dir().join(format!("budao_rs_empty_cache_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+    let _restore = EnvRestore("LEPAO_ROAD_CACHE_DIR", std::env::var("LEPAO_ROAD_CACHE_DIR").ok());
+    std::env::set_var("LEPAO_ROAD_CACHE_DIR", &tmp);
+
+    let pts = vec![
+        LatLon::new(29.6500, 91.1000),
+        LatLon::new(29.6510, 91.1010),
+        LatLon::new(29.6520, 91.1000),
+    ];
+    let mut doc = crate::routes::RouteDocument::new(
+        pts,
+        crate::routes::RouteMode::Polyline,
+        crate::routes::LoopType::Closed,
+        true,
+        false,
+    );
+    let preview = doc.preview_layers(false);
+    assert!(preview.fallback_count > 0, "fallback_count={}", preview.fallback_count);
+
+    let mut core = crate::app_core::CoreState::init_default();
+    core.route_doc = doc.clone();
+    core.rebuild_route_cache(false);
+    assert!(core.route_state_dto().needs_online_snap);
+
+    doc.snap_road = false;
+    core.route_doc = doc;
+    core.rebuild_route_cache(false);
+    assert!(!core.route_state_dto().needs_online_snap);
+
+    let _ = fs::remove_dir_all(&tmp);
+}

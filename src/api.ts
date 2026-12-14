@@ -103,7 +103,8 @@ export const api = {
     lonMin: number;
     latMax: number;
     lonMax: number;
-  }): Promise<AppState> => ipc('refresh_viewport_roads', args),
+  }): Promise<{ state: AppState; ok: boolean; fallback: boolean; message: string }> =>
+    ipc('refresh_viewport_roads', args),
 
   route_add_point: (args: { lat: number; lon: number }): Promise<RouteState> =>
     ipc('route_add_point', args),
@@ -130,6 +131,10 @@ export const api = {
     targetKm: number;
   }): Promise<RouteState> => ipc('route_set_options', args),
   route_snap_online: (): Promise<RouteState> => ipc('route_snap_online'),
+  route_auto_snap: (args: {
+    expectedWaypoints: LatLon[];
+    expectedSegmentSnap: boolean[];
+  }): Promise<RouteState> => ipc('route_auto_snap', args),
   route_load_stadium6: (): Promise<RouteState> => ipc('route_load_stadium6'),
   route_save_preset: (args: { name: string }): Promise<PresetEntry[]> =>
     ipc('route_save_preset', args),

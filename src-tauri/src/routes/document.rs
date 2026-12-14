@@ -18,6 +18,7 @@ pub struct RouteLayersPreview {
     pub source: String,
     pub raw_length_m: f64,
     pub resolved_length_m: f64,
+    pub fallback_count: usize,
 }
 
 /// Geometry and ETA inspection report for a `RouteDocument`.
@@ -365,14 +366,12 @@ impl RouteDocument {
         }
     }
 
-    /// Store precomputed road-snap results into the document.
-    pub fn apply_snap_result(
+    fn set_snap_result(
         &mut self,
         resolved_pts: Vec<LatLon>,
         detours: Vec<DetourWarning>,
         source: &str,
     ) {
-        self.push_undo_snapshot();
         let has_pts = resolved_pts.len() >= 2;
         self.snapped_points = (!resolved_pts.is_empty()).then_some(resolved_pts);
         self.detour_segments = detours;
@@ -386,21 +385,43 @@ impl RouteDocument {
         }
     }
 
+    /// Store precomputed road-snap results into the document.
+    pub fn apply_snap_result(
+        &mut self,
+        resolved_pts: Vec<LatLon>,
+        detours: Vec<DetourWarning>,
+        source: &str,
+    ) {
+        self.push_undo_snapshot();
+        self.set_snap_result(resolved_pts, detours, source);
+    }
+
+    /// 与 apply_snap_result 相同，但不压入撤销栈——自动在线吸附是「派生结果」，不能占用户的撤销步数。
+    pub fn apply_snap_result_silent(
+        &mut self,
+        resolved_pts: Vec<LatLon>,
+        detours: Vec<DetourWarning>,
+        source: &str,
+    ) {
+        self.set_snap_result(resolved_pts, detours, source);
+    }
+
     pub(crate) fn compute_snapped_layer(
         &self,
         use_online: bool,
-    ) -> (Vec<LatLon>, Vec<DetourWarning>, String) {
+    ) -> (Vec<LatLon>, Vec<DetourWarning>, String, usize) {
         if let Some(ref pts) = self.snapped_points {
             if !pts.is_empty() {
                 return (
                     pts.clone(),
                     self.detour_segments.clone(),
                     self.snap_source.clone(),
+                    0,
                 );
             }
         }
         if !self.snap_road || self.mode == RouteMode::Stadium || self.waypoints.len() < 2 {
-            return (self.waypoints.clone(), Vec::new(), "raw".to_string());
+            return (self.waypoints.clone(), Vec::new(), "raw".to_string(), 0);
         }
         let closed = self.loop_type == LoopType::Closed && self.waypoints.len() >= 3;
         let res = snap_polyline_detailed(&self.waypoints, closed, Some(&self.segment_snap), use_online);
@@ -409,7 +430,7 @@ impl RouteDocument {
         } else {
             res.points
         };
-        (pts, res.detour_segments, res.source)
+        (pts, res.detour_segments, res.source, res.fallback_count)
     }
 
     fn preview_stadium(&self, raw_pts: Vec<LatLon>) -> RouteLayersPreview {
@@ -435,6 +456,7 @@ impl RouteDocument {
             source,
             raw_length_m: raw_len,
             resolved_length_m: resolved_len,
+            fallback_count: 0,
         }
     }
 
@@ -449,6 +471,7 @@ impl RouteDocument {
                 source: "none".to_string(),
                 raw_length_m: 0.0,
                 resolved_length_m: 0.0,
+                fallback_count: 0,
             };
         }
         if self.mode == RouteMode::Stadium {
@@ -456,7 +479,7 @@ impl RouteDocument {
         }
 
         let raw_len = polyline_lap_length_m(&raw_pts, self.loop_type);
-        let (base_pts, detours, source) = self.compute_snapped_layer(use_online);
+        let (base_pts, detours, source, fallback_count) = self.compute_snapped_layer(use_online);
         let (resolved, resolved_len) = if self.anti_straight {
             match build_polyline_route(&base_pts, self.loop_type, 2.5, false, true, self.sway_amp_m, false) {
                 Ok(route) => (route.path, route.length),
@@ -477,6 +500,7 @@ impl RouteDocument {
             source,
             raw_length_m: raw_len,
             resolved_length_m: resolved_len,
+            fallback_count,
         }
     }
 
@@ -504,7 +528,7 @@ impl RouteDocument {
             return Ok(ActiveRoute::Track(t));
         }
         if self.snap_road && self.segment_snap.iter().any(|&f| !f) {
-            let (base_pts, detours, source) = self.compute_snapped_layer(use_online);
+            let (base_pts, detours, source, _) = self.compute_snapped_layer(use_online);
             let mut t = build_polyline_route(&base_pts, self.loop_type, corner_r, false, self.anti_straight, self.sway_amp_m, false)?;
             let snapped_count = self.segment_snap.iter().filter(|&&f| f).count();
             t.snap_info = Some(SnapDetailedResult {

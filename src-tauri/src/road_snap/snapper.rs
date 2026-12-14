@@ -1,5 +1,6 @@
 //! Point/polyline road snapping, viewport road edge queries, and tile refresh.
 
+use super::amap_walk::{amap_key, amap_walk_route};
 use super::graph::RoadGraph;
 use super::osm_cache::{
     bbox_overlaps, cache_state, cached_graphs_in_bbox, fetch_osm_tile, load_cached_tile,
@@ -12,10 +13,10 @@ use super::{
     RoadSourceSummary, SnapDetailedResult, SnapPointResult,
 };
 use crate::geo::{haversine_m, LatLon};
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 const DEFAULT_MAX_SNAP_M: f64 = 80.0;
 const DETOUR_WARN_RATIO: f64 = 1.45;
@@ -160,13 +161,16 @@ fn snap_single_segment(
     if !opts.use_online {
         return (None, "none".to_string(), meta);
     }
-    if let Some(osrm_path) = osrm_route(pa, pb, opts.max_snap_m) {
-        let ok_meta = PathMeta {
-            reason: "ok".to_string(),
-            path_len_m: None,
-            rejected_m: None,
-        };
-        return (Some(osrm_path), "osrm".to_string(), ok_meta);
+    let ok_meta = || PathMeta {
+        reason: "ok".to_string(),
+        path_len_m: None,
+        rejected_m: None,
+    };
+    if let Some(amap_path) = amap_walk_route(pa, pb, opts.max_snap_m) {
+        return (Some(amap_path), "amap_walk".to_string(), ok_meta());
+    }
+    if let Some((osrm_path, osrm_src)) = osrm_route(pa, pb, opts.max_snap_m) {
+        return (Some(osrm_path), osrm_src.to_string(), ok_meta());
     }
     if opts.allow_osm_fallback {
         if let Some((path, src, m)) = try_osm_fallback_segment(pa, pb, opts, local_graphs) {
@@ -174,6 +178,76 @@ fn snap_single_segment(
         }
     }
     (None, "none".to_string(), meta)
+}
+
+fn build_segments(points: &[LatLon], closed: bool) -> (Vec<(LatLon, LatLon)>, bool) {
+    let is_closed = closed && points.len() >= 3;
+    let mut segments: Vec<(LatLon, LatLon)> = points.windows(2).map(|w| (w[0], w[1])).collect();
+    if is_closed {
+        segments.push((*points.last().unwrap(), points[0]));
+    }
+    (segments, is_closed)
+}
+
+fn needs_online_for_segment(pa: LatLon, pb: LatLon, cache_path: &Path, max_snap_m: f64) -> bool {
+    let local_graphs = local_graphs_for_points(&[pa, pb], cache_path);
+    let Some(merged_local) = merge_graphs(&local_graphs, "local") else {
+        return true;
+    };
+    merged_local
+        .shortest_path_with_meta(pa, pb, max_snap_m)
+        .0
+        .is_none()
+}
+
+/// 对需要联网的分段（want_snap 且本地路网求不出路径）并发预热在线路由缓存，最多 4 个线程。
+/// 预热只写 amap/osrm 内存缓存，不改变任何结果；之后再调用 snap_polyline_detailed(use_online=true) 会全部命中缓存。
+pub fn prefetch_online_segments(
+    points: &[LatLon],
+    closed: bool,
+    segment_snap_flags: Option<&[bool]>,
+    max_snap_m: f64,
+) {
+    if points.len() < 2 {
+        return;
+    }
+    let (segments, _) = build_segments(points, closed);
+    let cache_path = resolve_cache_dir(None);
+    let pending: VecDeque<(LatLon, LatLon)> = segments
+        .into_iter()
+        .enumerate()
+        .filter(|&(idx, (pa, pb))| {
+            let want_snap = segment_snap_flags
+                .and_then(|f| f.get(idx).copied())
+                .unwrap_or(true);
+            want_snap && needs_online_for_segment(pa, pb, &cache_path, max_snap_m)
+        })
+        .map(|(_, seg)| seg)
+        .collect();
+    if pending.is_empty() {
+        return;
+    }
+
+    let workers = pending.len().min(4);
+    let queue = Mutex::new(pending);
+    let has_amap = amap_key().is_some();
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            s.spawn(|| loop {
+                let next = {
+                    let mut guard = queue.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.pop_front()
+                };
+                let Some((pa, pb)) = next else {
+                    break;
+                };
+                if has_amap && amap_walk_route(pa, pb, max_snap_m).is_some() {
+                    continue;
+                }
+                let _ = osrm_route(pa, pb, max_snap_m);
+            });
+        }
+    });
 }
 
 /// Segment-level road snapping with per-segment snap/straight control and detour warnings.
@@ -214,11 +288,7 @@ pub fn snap_polyline_detailed_with_opts(
         };
     }
 
-    let is_closed = closed && points.len() >= 3;
-    let mut segments: Vec<(LatLon, LatLon)> = points.windows(2).map(|w| (w[0], w[1])).collect();
-    if is_closed {
-        segments.push((*points.last().unwrap(), points[0]));
-    }
+    let (segments, is_closed) = build_segments(points, closed);
 
     let cache_path = resolve_cache_dir(cache_dir);
     let opts = SegSnapOpts {
@@ -496,6 +566,7 @@ pub fn refresh_viewport_roads_with_cache(
     if !LatLon::new(lat_lo, lon_lo).is_valid() || !LatLon::new(lat_hi, lon_hi).is_valid() {
         return RefreshRoadsResult {
             ok: false,
+            fallback_mode: false,
             fetched_tiles: 0,
             edge_count: 0,
             source: "none".to_string(),
@@ -505,6 +576,7 @@ pub fn refresh_viewport_roads_with_cache(
     if (lat_hi - lat_lo) > 0.15 || (lon_hi - lon_lo) > 0.15 {
         return RefreshRoadsResult {
             ok: false,
+            fallback_mode: false,
             fetched_tiles: 0,
             edge_count: 0,
             source: "none".to_string(),
@@ -513,6 +585,11 @@ pub fn refresh_viewport_roads_with_cache(
     }
 
     let cache_path = resolve_cache_dir(cache_dir);
+    if force {
+        if let Ok(mut guard) = cache_state().lock() {
+            guard.net_unreachable_until = None;
+        }
+    }
     let mut fetched_tiles = 0usize;
     let mut last_source = "none".to_string();
 
@@ -539,6 +616,7 @@ pub fn refresh_viewport_roads_with_cache(
     if fetched_tiles > 0 {
         return RefreshRoadsResult {
             ok: true,
+            fallback_mode: false,
             fetched_tiles,
             edge_count: summary.edge_count,
             source: last_source,
@@ -548,6 +626,7 @@ pub fn refresh_viewport_roads_with_cache(
     if !force && !summary.sources.is_empty() {
         return RefreshRoadsResult {
             ok: true,
+            fallback_mode: false,
             fetched_tiles: 0,
             edge_count: summary.edge_count,
             source: summary.sources[0].clone(),
@@ -557,9 +636,10 @@ pub fn refresh_viewport_roads_with_cache(
 
     RefreshRoadsResult {
         ok: false,
+        fallback_mode: true,
         fetched_tiles: 0,
         edge_count: summary.edge_count,
         source: summary.sources.first().cloned().unwrap_or_else(|| "none".to_string()),
-        error: "未能从 OSM/Overpass 获取该区域路网，请检查网络或代理设置".to_string(),
+        error: "当前网络无法下载 OSM 路网，已改用逐段步行路由吸附（大陆直连较慢，可开启代理软件优化）".to_string(),
     }
 }

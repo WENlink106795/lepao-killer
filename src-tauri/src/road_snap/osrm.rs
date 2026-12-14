@@ -3,61 +3,53 @@
 use super::graph::{dedupe_coords, detour_limit_m};
 use super::osm_cache::cache_state;
 use crate::geo::{haversine_m, LatLon};
+use crate::net::{self, NetRoute};
 use serde_json::Value;
-use std::sync::OnceLock;
-use std::time::Duration;
 
-const OSRM_TIMEOUT_S: u64 = 4;
-const OSM_TIMEOUT_S: u64 = 4;
-const OSRM_BASE_URL: &str = "https://router.project-osrm.org";
+pub(crate) const OSRM_FOOT_BASE: &str = "https://routing.openstreetmap.de/routed-foot";
+const OSRM_DEMO_BASE: &str = "https://router.project-osrm.org";
+const OSRM_CONNECT_S: u64 = 4;
+const OSRM_TOTAL_S: u64 = 8;
 
-static HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-
-pub(crate) fn http_client() -> &'static reqwest::Client {
-    HTTP_CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(OSRM_TIMEOUT_S))
-            .timeout(Duration::from_secs(OSM_TIMEOUT_S))
-            .user_agent("lepao-killer/1.0")
-            .build()
-            .unwrap_or_else(|_| {
-                reqwest::Client::builder()
-                    .no_proxy()
-                    .connect_timeout(Duration::from_secs(OSRM_TIMEOUT_S))
-                    .timeout(Duration::from_secs(OSM_TIMEOUT_S))
-                    .user_agent("lepao-killer/1.0")
-                    .build()
-                    .expect("reqwest client build")
-            })
-    })
+pub(crate) fn osrm_route_url(base: &str, p1: LatLon, p2: LatLon) -> String {
+    format!(
+        "{base}/route/v1/foot/{:.6},{:.6};{:.6},{:.6}?overview=full&geometries=geojson",
+        p1.lon, p1.lat, p2.lon, p2.lat
+    )
 }
 
-pub(crate) fn run_http_future<F, T>(fut: F) -> Result<T, String>
-where
-    F: std::future::Future<Output = Result<T, String>> + Send + 'static,
-    T: Send + 'static,
-{
-    std::thread::spawn(move || {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| format!("tokio runtime init failed: {e}"))?;
-        rt.block_on(fut)
-    })
-    .join()
-    .map_err(|_| "http worker thread panicked".to_string())?
+pub(crate) fn osrm_nearest_url(base: &str, lat: f64, lon: f64) -> String {
+    format!("{base}/nearest/v1/foot/{lon:.6},{lat:.6}?number=1")
 }
 
 fn fetch_json_get(url: String) -> Result<Value, String> {
-    let client = http_client().clone();
-    run_http_future(async move {
-        let req = client.get(&url).timeout(Duration::from_secs(OSRM_TIMEOUT_S));
-        let resp = req.send().await.map_err(|e| e.to_string())?;
-        resp.json::<Value>().await.map_err(|e| e.to_string())
+    let clients = net::clients(NetRoute::DirectFirst, OSRM_CONNECT_S, OSRM_TOTAL_S);
+    if clients.is_empty() {
+        return Err("no http client".to_string());
+    }
+    net::block_on(async move {
+        let mut last_err = "no http client".to_string();
+        for (client, _via_proxy) in clients {
+            match client.get(&url).send().await {
+                Ok(resp) if resp.status().is_success() => match resp.json::<Value>().await {
+                    Ok(val) => return Ok(val),
+                    Err(e) => last_err = e.to_string(),
+                },
+                Ok(resp) => last_err = format!("HTTP {}", resp.status()),
+                Err(e) => last_err = e.to_string(),
+            }
+        }
+        Err(last_err)
     })
 }
 
-fn parse_osrm_nearest_json(data: &Value, lat: f64, lon: f64, max_dist_m: f64) -> Option<(LatLon, String)> {
+fn parse_osrm_nearest_json(
+    data: &Value,
+    lat: f64,
+    lon: f64,
+    max_dist_m: f64,
+    source: &str,
+) -> Option<(LatLon, String)> {
     if data.get("code").and_then(|v| v.as_str()) != Some("Ok") {
         return None;
     }
@@ -72,7 +64,7 @@ fn parse_osrm_nearest_json(data: &Value, lat: f64, lon: f64, max_dist_m: f64) ->
     }
     let pt = LatLon::new(loc[1].as_f64()?, loc[0].as_f64()?);
     (pt.is_valid() && haversine_m(lat, lon, pt.lat, pt.lon) <= max_dist_m)
-        .then(|| (pt, "osrm".to_string()))
+        .then(|| (pt, source.to_string()))
 }
 
 pub(crate) fn osrm_nearest(lat: f64, lon: f64, max_dist_m: f64) -> Option<(LatLon, String)> {
@@ -87,10 +79,14 @@ pub(crate) fn osrm_nearest(lat: f64, lon: f64, max_dist_m: f64) -> Option<(LatLo
         }
     }
 
-    let url = format!("{OSRM_BASE_URL}/nearest/v1/foot/{lon:.6},{lat:.6}?number=1");
-    let result = fetch_json_get(url)
-        .ok()
-        .and_then(|data| parse_osrm_nearest_json(&data, lat, lon, max_dist_m));
+    let result = [(OSRM_FOOT_BASE, "osrm_foot"), (OSRM_DEMO_BASE, "osrm_car")]
+        .into_iter()
+        .find_map(|(base, src)| {
+            let url = osrm_nearest_url(base, lat, lon);
+            fetch_json_get(url)
+                .ok()
+                .and_then(|data| parse_osrm_nearest_json(&data, lat, lon, max_dist_m, src))
+        });
 
     if let Ok(mut guard) = cache_state().lock() {
         if guard.osrm_nearest_cache.len() > 2048 {
@@ -101,7 +97,12 @@ pub(crate) fn osrm_nearest(lat: f64, lon: f64, max_dist_m: f64) -> Option<(LatLo
     result
 }
 
-fn parse_osrm_route_json(data: &Value, p1: LatLon, p2: LatLon, max_snap_m: f64) -> Option<Vec<LatLon>> {
+fn parse_osrm_route_json(
+    data: &Value,
+    p1: LatLon,
+    p2: LatLon,
+    max_snap_m: f64,
+) -> Option<Vec<LatLon>> {
     if data.get("code").and_then(|v| v.as_str()) != Some("Ok") {
         return None;
     }
@@ -141,7 +142,11 @@ fn parse_osrm_route_json(data: &Value, p1: LatLon, p2: LatLon, max_snap_m: f64) 
     (route_dist <= max_allowed).then(|| dedupe_coords(&pts, 0.3))
 }
 
-pub(crate) fn osrm_route(p1: LatLon, p2: LatLon, max_snap_m: f64) -> Option<Vec<LatLon>> {
+pub(crate) fn osrm_route(
+    p1: LatLon,
+    p2: LatLon,
+    max_snap_m: f64,
+) -> Option<(Vec<LatLon>, &'static str)> {
     let key = (
         (p1.lat * 1e5).round() as i64,
         (p1.lon * 1e5).round() as i64,
@@ -155,13 +160,15 @@ pub(crate) fn osrm_route(p1: LatLon, p2: LatLon, max_snap_m: f64) -> Option<Vec<
         }
     }
 
-    let url = format!(
-        "{OSRM_BASE_URL}/route/v1/foot/{:.6},{:.6};{:.6},{:.6}?overview=full&geometries=geojson",
-        p1.lon, p1.lat, p2.lon, p2.lat
-    );
-    let result = fetch_json_get(url)
-        .ok()
-        .and_then(|data| parse_osrm_route_json(&data, p1, p2, max_snap_m));
+    let result = [(OSRM_FOOT_BASE, "osrm_foot"), (OSRM_DEMO_BASE, "osrm_car")]
+        .into_iter()
+        .find_map(|(base, src)| {
+            let url = osrm_route_url(base, p1, p2);
+            fetch_json_get(url)
+                .ok()
+                .and_then(|data| parse_osrm_route_json(&data, p1, p2, max_snap_m))
+                .map(|pts| (pts, src))
+        });
 
     if let Ok(mut guard) = cache_state().lock() {
         if guard.osrm_route_cache.len() > 2048 {

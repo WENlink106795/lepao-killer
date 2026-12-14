@@ -37,6 +37,16 @@ import type {
 import { LandmarksSection, parseCoordText } from './rail/LandmarksSection';
 import { RegionCascadePicker } from './rail/RegionCascadePicker';
 
+const SEARCH_SOURCE_LABEL: Record<string, string> = {
+  photon: 'Photon',
+  arcgis: 'ArcGIS',
+  amap: '高德',
+  region: '行政区',
+  nominatim: 'OSM',
+  coords: '坐标',
+  favorite: '自定义',
+};
+
 interface LeftRailProps {
   activeTab: NavTab;
   campus: CampusProfile;
@@ -179,10 +189,16 @@ export function LeftRail(props: LeftRailProps) {
               <X size={12} />
             </button>
           )}
-          <button type="button" className="icon-btn" onClick={() => void handleSearch()} disabled={searching} data-tip-title="多源智能地名检索" data-tip="支持搜索大学、校区、田径场名称，也支持直接输入「纬度, 经度」回车秒跳（自动识别系统代理与离线行政区）。" data-tip-kbd="Enter">
+          <button type="button" className="icon-btn" onClick={() => void handleSearch()} disabled={searching} title={searching ? '正在搜索…国内直连较慢，请稍候' : undefined} data-tip-title="多源智能地名检索" data-tip="支持搜索大学、校区、田径场名称，也支持直接输入「纬度, 经度」回车秒跳（自动识别系统代理与离线行政区）。" data-tip-kbd="Enter">
             {searching ? <Loader2 size={13} className="spin" /> : <Search size={13} />}
           </button>
         </div>
+
+        {!amapKey && (
+          <div style={{ fontSize: '0.62rem', color: 'var(--text-tertiary)', lineHeight: 1.45 }}>
+            国内直连搜索较慢（约 8 秒），可开启代理软件优化，或在「设备与配置」填写高德 Key 提速。
+          </div>
+        )}
 
         {searchError && <div style={{ fontSize: '0.64rem', color: 'var(--danger)', lineHeight: 1.4 }}>{searchError}</div>}
         {!searching && searchTouched && !searchError && searchResults.length === 0 && (
@@ -197,7 +213,7 @@ export function LeftRail(props: LeftRailProps) {
               <div key={`${item.name}-${idx}`} className="list-row" style={{ justifyContent: 'space-between' }}>
                 <button type="button" style={{ flex: 1, textAlign: 'left', minWidth: 0 }} onClick={() => onFocusPoint({ lat: item.lat, lon: item.lon }, item.name, item.source === 'region' ? 13 : 16)}>
                   <div style={{ fontSize: '0.72rem', fontWeight: 550, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.name}</div>
-                  <div style={{ fontSize: '0.61rem', color: 'var(--text-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>[{item.district}] {item.address}</div>
+                  <div style={{ fontSize: '0.61rem', color: 'var(--text-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>[{item.district || SEARCH_SOURCE_LABEL[item.source] || item.source}] {item.address}</div>
                 </button>
                 <button type="button" className="icon-btn" style={{ width: 22, height: 22 }} onClick={() => props.onAddFavorite(item.name, { lat: item.lat, lon: item.lon })} title="保存到自定义地点">
                   <Star size={11} />

@@ -7,8 +7,8 @@
 
 use super::dto::RouteStateDto;
 use super::state::{AppState, CoreState};
-use crate::geo::CoordSystem;
-use crate::road_snap::snap_polyline_detailed;
+use crate::geo::{CoordSystem, LatLon};
+use crate::road_snap::{prefetch_online_segments, snap_polyline_detailed};
 use crate::routes::{LoopType, RouteDocument, RouteMode};
 use crate::storage::RoutePresetInfo;
 use tauri::State;
@@ -174,6 +174,74 @@ pub async fn route_snap_online(state: State<'_, AppState>) -> Result<RouteStateD
         "success",
         format!("已完成在线道路吸附（源：{source_name}，{pt_count} 点）"),
     );
+    Ok(core.route_state_dto())
+}
+
+pub(crate) fn auto_snap_snapshot_matches(
+    doc: &RouteDocument,
+    wp: &[LatLon],
+    ss: &[bool],
+) -> bool {
+    doc.waypoints == wp && doc.segment_snap == ss
+}
+
+/// 自动在线吸附：只有当后端当前路线仍与前端发来的快照一致时才应用，防止覆盖用户刚做的编辑。
+#[tauri::command]
+pub async fn route_auto_snap(
+    state: State<'_, AppState>,
+    expected_waypoints: Vec<LatLon>,
+    expected_segment_snap: Vec<bool>,
+) -> Result<RouteStateDto, String> {
+    let (waypoints, closed, seg_snap) = {
+        let core = state.lock().map_err(|_| "内部状态锁异常".to_string())?;
+        if !auto_snap_snapshot_matches(&core.route_doc, &expected_waypoints, &expected_segment_snap)
+            || !core.route_doc.snap_road
+            || core.route_doc.mode == RouteMode::Stadium
+            || core.route_doc.waypoints.len() < 2
+        {
+            return Ok(core.route_state_dto());
+        }
+        let closed = core.route_doc.loop_type == LoopType::Closed
+            && core.route_doc.waypoints.len() >= 3;
+        (
+            core.route_doc.waypoints.clone(),
+            closed,
+            core.route_doc.segment_snap.clone(),
+        )
+    };
+
+    let wp_run = waypoints.clone();
+    let ss_run = seg_snap.clone();
+    let snap_res = tokio::task::spawn_blocking(move || {
+        prefetch_online_segments(&wp_run, closed, Some(&ss_run), 80.0);
+        snap_polyline_detailed(&wp_run, closed, Some(&ss_run), true)
+    })
+    .await
+    .map_err(|e| format!("自动在线吸附异常: {e}"))?;
+
+    let mut core = state.lock().map_err(|_| "内部状态锁异常".to_string())?;
+    if !auto_snap_snapshot_matches(&core.route_doc, &expected_waypoints, &expected_segment_snap)
+        || !core.route_doc.snap_road
+        || core.route_doc.mode == RouteMode::Stadium
+        || core.route_doc.waypoints.len() < 2
+    {
+        return Ok(core.route_state_dto());
+    }
+
+    if snap_res.snapped_count > 0 {
+        let source_name = snap_res.source.clone();
+        let fallback_count = snap_res.fallback_count;
+        core.route_doc.apply_snap_result_silent(
+            snap_res.points,
+            snap_res.detour_segments,
+            &snap_res.source,
+        );
+        core.rebuild_route_cache(true);
+        core.push_log(
+            "success",
+            format!("已自动在线贴路（源：{source_name}，直线兜底 {fallback_count} 段）"),
+        );
+    }
     Ok(core.route_state_dto())
 }
 

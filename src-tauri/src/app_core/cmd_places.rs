@@ -9,7 +9,7 @@
 use super::background::ensure_connected_mumu_client;
 use super::dto::{
     AppStateDto, FavoriteSpotDto, LocateGpsResponseDto, LocateGpsResultDto, PlaceSearchResultDto,
-    RoadEdgeDto, TickStateDto, TileFetchResultDto, UiPrefsDto,
+    RefreshRoadsResponseDto, RoadEdgeDto, TickStateDto, TileFetchResultDto, UiPrefsDto,
 };
 use super::ip_geo::resolve_user_location;
 use super::state::AppState;
@@ -18,7 +18,7 @@ use crate::campus::{export_campus_file, load_campus_file};
 use crate::geo::{wgs84_to_gcj02, CoordSystem, LatLon};
 use crate::road_snap::{
     get_road_edges_in_bbox, refresh_viewport_roads as snap_refresh_roads,
-    register_extra_road_graph,
+    register_extra_road_graph, set_amap_key,
 };
 use crate::routes::RouteMode;
 use crate::storage::search_place_with_context as storage_search_place_with_context;
@@ -95,6 +95,7 @@ pub async fn search_place(
                     "landmark" => short_name.clone(),
                     "favorite" => "自定义".to_string(),
                     "amap" => "高德".to_string(),
+                    "photon" => "Photon".to_string(),
                     "arcgis" => "在线检索".to_string(),
                     "nominatim" => "OSM".to_string(),
                     other => other.to_string(),
@@ -618,7 +619,7 @@ pub async fn refresh_viewport_roads(
     lon_min: f64,
     lat_max: f64,
     lon_max: f64,
-) -> Result<AppStateDto, String> {
+) -> Result<RefreshRoadsResponseDto, String> {
     let res = tokio::task::spawn_blocking(move || {
         snap_refresh_roads(lat_min, lon_min, lat_max, lon_max, true)
     })
@@ -626,19 +627,25 @@ pub async fn refresh_viewport_roads(
     .map_err(|e| format!("刷新路网任务异常: {e}"))?;
 
     let mut core = state.lock().map_err(|_| "内部状态锁异常".to_string())?;
-    if res.ok {
+    let (ok, fallback, message) = if res.ok {
         core.rebuild_route_cache(true);
-        core.push_log(
-            "success",
-            format!(
-                "已刷新视野路网（新增 {} 瓦片 · {} 条道路边）",
-                res.fetched_tiles, res.edge_count
-            ),
+        let msg = format!(
+            "已刷新视野路网（新增 {} 瓦片 · {} 条道路边）",
+            res.fetched_tiles, res.edge_count
         );
+        core.push_log("success", msg.clone());
+        (true, false, msg)
     } else {
-        core.push_log("warn", format!("刷新路网未更新：{}", res.error));
-    }
-    Ok(core.app_state_dto())
+        let level = if res.fallback_mode { "info" } else { "warn" };
+        core.push_log(level, format!("刷新路网未更新：{}", res.error));
+        (false, res.fallback_mode, res.error)
+    };
+    Ok(RefreshRoadsResponseDto {
+        state: core.app_state_dto(),
+        ok,
+        fallback,
+        message,
+    })
 }
 
 /// Persists UI theme, map layer, and AMap key preferences.
@@ -663,6 +670,7 @@ pub fn save_ui_prefs(state: State<'_, AppState>, prefs: UiPrefsDto) -> Result<Ui
     core.ui_prefs.follow_runner = prefs.follow_runner;
     core.ui_prefs.amap_key = prefs.amap_key.clone();
     core.ui_prefs.save()?;
+    set_amap_key(&core.ui_prefs.amap_key);
     Ok(UiPrefsDto::from(&core.ui_prefs))
 }
 

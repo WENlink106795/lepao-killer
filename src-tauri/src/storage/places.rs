@@ -1,4 +1,4 @@
-//! Multi-tier place search (direct coords, landmarks, favorites, offline China regions, Amap, ArcGIS, Nominatim).
+//! Multi-tier place search (direct coords, landmarks, favorites, offline China regions, Amap, Photon, ArcGIS, Nominatim).
 
 use super::presets::FavoritePlace;
 use super::progress::round6;
@@ -11,6 +11,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 const SEARCH_TIMEOUT_S: u64 = 6;
+const PHOTON_TIMEOUT_S: u64 = 12;
 
 /// Unified search result returned by local and online geocoders.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -70,22 +71,32 @@ async fn fetch_json_with_clients(
     clients: Vec<reqwest::Client>,
     url: &str,
     params: &[(&str, String)],
+    timeout_s: u64,
 ) -> Result<Value, String> {
     let mut last_err = "no http client".to_string();
     for client in clients {
         let req = client
             .get(url)
             .query(params)
-            .timeout(Duration::from_secs(SEARCH_TIMEOUT_S));
+            .timeout(Duration::from_secs(timeout_s));
         match req.send().await {
-            Ok(resp) => match resp.json::<Value>().await {
+            Ok(resp) if resp.status().is_success() => match resp.json::<Value>().await {
                 Ok(val) => return Ok(val),
                 Err(e) => last_err = e.to_string(),
             },
+            Ok(resp) => last_err = format!("HTTP {}", resp.status()),
             Err(e) => last_err = e.to_string(),
         }
     }
     Err(last_err)
+}
+
+fn apply_region_hint(query: &str, region_hint: Option<&str>) -> String {
+    let q = query.trim();
+    match region_hint.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(hint) if !q.contains(hint) && q.chars().count() <= 14 => format!("{hint} {q}"),
+        _ => q.to_string(),
+    }
 }
 
 fn parse_amap_poi(poi: &Value, fallback_query: &str) -> Option<PlaceResult> {
@@ -140,7 +151,13 @@ fn query_amap_places(
             .iter()
             .map(|(k, v)| (k.as_str(), v.clone()))
             .collect();
-        fetch_json_with_clients(clients, "https://restapi.amap.com/v3/place/text", &refs).await
+        fetch_json_with_clients(
+            clients,
+            "https://restapi.amap.com/v3/place/text",
+            &refs,
+            SEARCH_TIMEOUT_S,
+        )
+        .await
     });
     let Ok(data) = res else {
         return Vec::new();
@@ -207,10 +224,7 @@ fn query_arcgis_places(
     limit: usize,
 ) -> Vec<PlaceResult> {
     let q = query.trim();
-    let single_line = match region_hint.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(hint) if !q.contains(hint) && q.chars().count() <= 14 => format!("{hint} {q}"),
-        _ => q.to_string(),
-    };
+    let single_line = apply_region_hint(q, region_hint);
     let mut params: Vec<(String, String)> = vec![
         ("SingleLine".to_string(), single_line),
         ("countryCode".to_string(), "CHN".to_string()),
@@ -229,6 +243,7 @@ fn query_arcgis_places(
             clients,
             "https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates",
             &refs,
+            SEARCH_TIMEOUT_S,
         )
         .await
     });
@@ -280,12 +295,7 @@ fn query_nominatim_places(
     region_hint: Option<&str>,
     limit: usize,
 ) -> Vec<PlaceResult> {
-    let q = match region_hint.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(hint) if !query.contains(hint) && query.chars().count() <= 14 => {
-            format!("{hint} {query}")
-        }
-        _ => query.to_string(),
-    };
+    let q = apply_region_hint(query, region_hint);
     let params = vec![
         ("q".to_string(), q),
         ("format".to_string(), "json".to_string()),
@@ -296,7 +306,13 @@ fn query_nominatim_places(
     let clients = build_search_clients(false);
     let res = run_http_future(async move {
         let refs: Vec<(&str, String)> = params.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
-        fetch_json_with_clients(clients, "https://nominatim.openstreetmap.org/search", &refs).await
+        fetch_json_with_clients(
+            clients,
+            "https://nominatim.openstreetmap.org/search",
+            &refs,
+            SEARCH_TIMEOUT_S,
+        )
+        .await
     });
     let Ok(Value::Array(items)) = res else {
         return Vec::new();
@@ -304,6 +320,75 @@ fn query_nominatim_places(
     items
         .iter()
         .filter_map(|item| parse_nominatim_item(item, query))
+        .collect()
+}
+
+pub(crate) fn parse_photon_feature(f: &Value, fallback_query: &str) -> Option<PlaceResult> {
+    let coords = f.get("geometry")?.get("coordinates")?.as_array()?;
+    if coords.len() < 2 {
+        return None;
+    }
+    let lon = coords[0].as_f64()?;
+    let lat = coords[1].as_f64()?;
+    if !LatLon::new(lat, lon).is_valid() {
+        return None;
+    }
+    let props = f.get("properties");
+    let prop_str = |key: &str| -> Option<&str> {
+        props
+            .and_then(|p| p.get(key))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    let name = prop_str("name")
+        .or_else(|| prop_str("street"))
+        .unwrap_or(fallback_query)
+        .to_string();
+    let addr_parts: Vec<&str> = ["state", "city", "district", "street"]
+        .into_iter()
+        .filter_map(prop_str)
+        .collect();
+    let address = if addr_parts.is_empty() {
+        "Photon 在线检索".to_string()
+    } else {
+        addr_parts.join(" ")
+    };
+    Some(make_place_result(name, address, lat, lon, None, "photon"))
+}
+
+/// Photon（komoot，OSM 数据，免 Key）。大陆直连可用但较慢（实测约 8 秒），请求超时设 12 秒。
+/// GET https://photon.komoot.io/api/?q=...&limit=8[&lat=..&lon=..]
+fn query_photon_places(
+    query: &str,
+    region_hint: Option<&str>,
+    bias_center: Option<(f64, f64)>,
+    limit: usize,
+) -> Vec<PlaceResult> {
+    let q_full = apply_region_hint(query, region_hint);
+    let mut params = vec![
+        ("q".to_string(), q_full),
+        ("limit".to_string(), limit.to_string()),
+    ];
+    if let Some((lat, lon)) = bias_center.filter(|(la, lo)| LatLon::new(*la, *lo).is_valid()) {
+        params.push(("lat".to_string(), format!("{lat:.5}")));
+        params.push(("lon".to_string(), format!("{lon:.5}")));
+    }
+    let clients = build_search_clients(true);
+    let res = run_http_future(async move {
+        let refs: Vec<(&str, String)> = params.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+        fetch_json_with_clients(clients, "https://photon.komoot.io/api/", &refs, PHOTON_TIMEOUT_S)
+            .await
+    });
+    let Ok(data) = res else {
+        return Vec::new();
+    };
+    let Some(features) = data.get("features").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    features
+        .iter()
+        .filter_map(|f| parse_photon_feature(f, query))
         .collect()
 }
 
@@ -408,8 +493,8 @@ pub fn search_place(
 /// Multi-tier place search:
 /// 1) Direct `lat, lon` + instant offline campus landmarks, favorites & embedded China regions;
 /// 2) Amap Place Text API when `amap_key` is non-empty;
-/// 3) Free keyless ArcGIS World Geocoder (WGS-84, region-biased);
-/// 4) OSM Nominatim fallback (auto-respecting Windows system proxy).
+/// 3) Direct-friendly order without proxy: Photon -> ArcGIS -> OSM Nominatim;
+/// 4) Proxied order when system proxy is detected: ArcGIS -> OSM Nominatim -> Photon.
 pub fn search_place_with_context(
     query: &str,
     amap_key: &str,
@@ -440,16 +525,38 @@ pub fn search_place_with_context(
         }
     }
 
-    let before_arcgis = results.len();
-    for rec in query_arcgis_places(q, region_hint, bias_center, limit) {
-        push_unique_place(&mut results, &mut seen, limit, rec);
+    enum OnlineProvider {
+        Photon,
+        Arcgis,
+        Nominatim,
     }
-    if results.len() > before_arcgis || results.len() >= limit {
-        return results;
-    }
+    let order = if crate::net::system_proxy().is_some() {
+        [
+            OnlineProvider::Arcgis,
+            OnlineProvider::Nominatim,
+            OnlineProvider::Photon,
+        ]
+    } else {
+        [
+            OnlineProvider::Photon,
+            OnlineProvider::Arcgis,
+            OnlineProvider::Nominatim,
+        ]
+    };
 
-    for rec in query_nominatim_places(q, region_hint, limit) {
-        push_unique_place(&mut results, &mut seen, limit, rec);
+    for provider in order {
+        let before = results.len();
+        let hits = match provider {
+            OnlineProvider::Photon => query_photon_places(q, region_hint, bias_center, limit),
+            OnlineProvider::Arcgis => query_arcgis_places(q, region_hint, bias_center, limit),
+            OnlineProvider::Nominatim => query_nominatim_places(q, region_hint, limit),
+        };
+        for rec in hits {
+            push_unique_place(&mut results, &mut seen, limit, rec);
+        }
+        if results.len() > before || results.len() >= limit {
+            return results;
+        }
     }
     results
 }

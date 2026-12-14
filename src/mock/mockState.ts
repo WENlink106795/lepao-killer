@@ -115,6 +115,7 @@ function buildPolylineResolved(m: MockInternals) {
   }
   r.resolvedPolyline = resolved;
   r.snapSource = r.snapRoad ? '本地离线图谱' : '纯直线模式';
+  r.needsOnlineSnap = false;
   r.detourSegments = [];
 }
 
@@ -300,6 +301,7 @@ export function getMock(): MockInternals {
         stadiumOuterLoop: [],
         detourSegments: [],
         snapSource: '本地离线图谱',
+        needsOnlineSnap: false,
         canUndo: false,
         canRedo: false,
         routeSig: '',

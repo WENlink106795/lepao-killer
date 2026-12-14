@@ -14,7 +14,7 @@ use crate::campus::{builtin_beijing_default_profile, load_campus_file, CampusPro
 use crate::engine::{EngineSnapshot, MotionEngine};
 use crate::geo::{haversine_m, wgs84_to_gcj02, LatLon};
 use crate::mumu::{MumuClient, DEFAULT_GATEWAY_PORT};
-use crate::road_snap::{get_road_source_summary, register_extra_road_graph};
+use crate::road_snap::{get_road_source_summary, register_extra_road_graph, set_amap_key};
 use crate::routes::{ActiveRoute, LoopType, RouteDocument, RouteMode, StadiumBand};
 use crate::sim::{SimRunDriver, SimSnapshot, VirtualCheckpoint};
 use crate::storage::{PresetStore, RunProgressStore, UiPrefs};
@@ -191,6 +191,10 @@ fn resolve_snap_source_label(source: &str, snap_road: bool) -> String {
         "stadium" => "6点操场参数椭圆".to_string(),
         "campus" => "校区侧载路网".to_string(),
         "cache" | "osm" | "overpass" => "OSM 缓存路网".to_string(),
+        "amap_walk" => "高德步行".to_string(),
+        "osrm_foot" => "在线步行路由".to_string(),
+        "osrm_car" => "在线车道路由（非步行）".to_string(),
+        "mixed" => "多源混合".to_string(),
         "osrm" => "OSRM 在线路网".to_string(),
         "raw" | "none" => {
             if snap_road {
@@ -287,6 +291,7 @@ impl CoreState {
     /// Initializes `CoreState` from persisted UI preferences, campus file, and checkpoint.
     pub fn init_default() -> Self {
         let ui_prefs = UiPrefs::load();
+        set_amap_key(&ui_prefs.amap_key);
         let has_custom_campus = ui_prefs
             .campus_file
             .as_deref()
@@ -490,6 +495,11 @@ impl CoreState {
             layers.detours.iter().map(DetourWarningDto::from).collect();
         let snap_source_label =
             resolve_snap_source_label(layers.source.as_str(), self.route_doc.snap_road);
+        let needs_online_snap = self.route_doc.snap_road
+            && self.route_doc.mode == RouteMode::Polyline
+            && self.route_doc.snapped_points.is_none()
+            && self.route_doc.waypoints.len() >= 2
+            && layers.fallback_count > 0;
         let route_sig = self
             .cached_route
             .as_ref()
@@ -510,6 +520,7 @@ impl CoreState {
             stadium_outer_loop,
             detour_segments: detours.clone(),
             snap_source: snap_source_label.clone(),
+            needs_online_snap,
             can_undo: self.route_doc.can_undo(),
             can_redo: self.route_doc.can_redo(),
             route_sig,

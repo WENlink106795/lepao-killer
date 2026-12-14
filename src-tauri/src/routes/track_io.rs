@@ -28,7 +28,7 @@ impl RouteDocument {
                 let norm = normalize_stadium_anchors(&self.waypoints)?;
                 (norm, self.loop_type, self.snap_road, self.anti_straight)
             } else {
-                let (base_pts, _, _) = self.compute_snapped_layer(false);
+                let (base_pts, _, _, _) = self.compute_snapped_layer(false);
                 if self.anti_straight {
                     let route = build_polyline_route(
                         &base_pts,

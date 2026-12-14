@@ -196,7 +196,7 @@ const MOCK_HANDLERS: Record<string, MockHandler> = {
   refresh_viewport_roads: (m) => {
     m.state.roadSummary = { label: 'OSM 缓存', edgeCount: mockRoadEdges.length, sourceType: 'cache' };
     appendMockLog(m, 'success', '已刷新视野路网（预览模式使用本地离线图谱）');
-    return structuredClone(m.state);
+    return { state: structuredClone(m.state), ok: true, fallback: false, message: '' };
   },
   route_add_point: (m, a) => {
     pushUndo(m);
@@ -264,6 +264,7 @@ const MOCK_HANDLERS: Record<string, MockHandler> = {
     appendMockLog(m, 'success', '已完成道路吸附重算');
     return structuredClone(m.state.route);
   },
+  route_auto_snap: (m) => structuredClone(m.state.route),
   route_load_stadium6: handleLoadStadium6,
   route_save_preset: (m, a) => {
     const name = String(a.name || `路线_${m.state.presets.length + 1}`);

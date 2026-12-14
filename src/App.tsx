@@ -18,8 +18,13 @@ import { MapWorkbench } from './components/MapWorkbench';
 import { RightRail } from './components/RightRail';
 import { TitleBar } from './components/TitleBar';
 import { useKeyboardControls } from './hooks/useKeyboardControls';
+<<<<<<< HEAD
 import { formatErr, useWorkbenchActions, type ToastAction } from './hooks/useWorkbenchActions';
 import { hasResumableProgress } from './runState';
+=======
+import { useAutoSnap } from './hooks/useAutoSnap';
+import { formatErr, useWorkbenchActions } from './hooks/useWorkbenchActions';
+>>>>>>> f109d9a (feat(T1): 支持大陆直连路网步行吸附与Photon搜索)
 import type { AccentId, AppState, LatLon, MapLayerId, NavTab, PreflightReport } from './types';
 
 function readStorageFlag(key: string, defaultVal: boolean): boolean {
@@ -202,6 +207,12 @@ export default function App() {
     });
   }, [app?.presets, actions.runIpc, showToast]);
 
+  const autoSnapping = useAutoSnap({
+    route: app?.route ?? null,
+    applyRoute: actions.applyRoute,
+    showToast,
+  });
+
   const handleToggleHideCursorOnTip = useCallback((next: boolean) => {
     setHideCursorOnTip(next);
     try { window.localStorage.setItem('sotto.hideCursorOnTip', next ? '1' : '0'); } catch { /* ignore */ }
@@ -361,9 +372,12 @@ export default function App() {
           onChangeLayer={(mapLayer: MapLayerId) => actions.updateUiPrefs({ ...app.uiPrefs, mapLayer })}
           onToggleShowRoads={(showRoads) => actions.updateUiPrefs({ ...app.uiPrefs, showRoads })}
           onRefreshRoads={(bbox) => void actions.runIpc(async () => {
-            const nextState = await api.refresh_viewport_roads(bbox);
-            setApp(nextState);
-            showToast('success', `已刷新视野路网（${nextState.roadSummary.label}）`);
+            const res = await api.refresh_viewport_roads(bbox);
+            setApp(res.state);
+            showToast(
+              res.ok ? 'success' : res.fallback ? 'info' : 'warn',
+              res.ok ? `已刷新视野路网（${res.state.roadSummary.label}）` : res.message
+            );
           }, '刷新视野路网失败')}
           onRetryTiles={() => void actions.runIpc(async () => {
             const count = await api.retry_failed_tiles();
@@ -390,6 +404,7 @@ export default function App() {
           preflight={preflight}
           busyAction={busyAction}
           teleportLocked={teleportLocked}
+          autoSnapping={autoSnapping}
           onToggleHideCursorOnTip={handleToggleHideCursorOnTip}
           onOpenGuide={() => setGuideOpen(true)}
           onEmergencyStop={actions.handleEmergencyStop}
