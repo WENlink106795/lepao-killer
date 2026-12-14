@@ -5,10 +5,16 @@
 //! - **失败冷却与并发去重**：同一瓦片正在下载（`inflight`）或处于 `NEGATIVE_COOLDOWN_SECS = 30s` 冷却期时直接跳过请求，
 //!   防止地图拖动时高频重复请求触发上游限流或封禁。
 
+mod offline_job;
 mod render;
 #[cfg(test)]
 mod tests;
 
+pub use offline_job::{
+    cancel_job, count_tiles, enumerate_tiles, estimate, job_status, start_job, tile_xy_range,
+    JobState, OfflineEstimate, OfflineJobStatus, OfflineRequest, RoadsState, TileSource, WgsBbox,
+    DEFAULT_RATE_PER_SEC, OFFLINE_MAX_TILES, OFFLINE_Z_MAX, OFFLINE_Z_MIN,
+};
 pub use render::{apply_dark_map_filter, encode_rgba_png, normalize_layer};
 
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};

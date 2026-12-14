@@ -24,9 +24,10 @@ pub use osm_cache::{
 };
 pub use snapper::{
     get_road_edges_in_bbox, get_road_edges_in_bbox_with_cache, get_road_source_summary,
-    get_road_source_summary_with_cache, prefetch_online_segments, refresh_viewport_roads,
-    refresh_viewport_roads_with_cache, snap_point_offline, snap_point_to_road,
-    snap_point_to_road_with_cache, snap_polyline_detailed, snap_polyline_detailed_with_opts,
+    get_road_source_summary_with_cache, prefetch_online_segments, prefetch_roads_in_bbox,
+    refresh_viewport_roads, refresh_viewport_roads_with_cache, snap_point_offline,
+    snap_point_to_road, snap_point_to_road_with_cache, snap_polyline_detailed,
+    snap_polyline_detailed_with_opts,
 };
 
 use crate::geo::LatLon;
@@ -94,6 +95,15 @@ pub struct RefreshRoadsResult {
     pub edge_count: usize,
     pub source: String,
     pub error: String,
+}
+
+/// Outcome of batch-prefetching OSM road tiles across an offline region bounding box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrefetchRoadsResult {
+    pub fetched: usize,
+    pub cached: usize,
+    pub failed: usize,
+    pub truncated: bool,
 }
 
 /// Projection of a query point onto a `RoadGraph` edge.

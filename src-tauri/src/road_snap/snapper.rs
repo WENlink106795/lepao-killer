@@ -9,14 +9,17 @@ use super::osm_cache::{
 };
 use super::osrm::{osrm_nearest, osrm_route};
 use super::{
-    DetourWarning, PathMeta, RefreshRoadsResult, RoadEdgePreview, RoadEdgesResponse,
-    RoadSourceSummary, SnapDetailedResult, SnapPointResult,
+    DetourWarning, PathMeta, PrefetchRoadsResult, RefreshRoadsResult, RoadEdgePreview,
+    RoadEdgesResponse, RoadSourceSummary, SnapDetailedResult, SnapPointResult,
 };
 use crate::geo::{haversine_m, LatLon};
 use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+
+const PREFETCH_ROADS_MAX_TILES: usize = 100;
 
 const DEFAULT_MAX_SNAP_M: f64 = 80.0;
 const DETOUR_WARN_RATIO: f64 = 1.45;
@@ -641,5 +644,61 @@ pub fn refresh_viewport_roads_with_cache(
         edge_count: summary.edge_count,
         source: summary.sources.first().cloned().unwrap_or_else(|| "none".to_string()),
         error: "当前网络无法下载 OSM 路网，已改用逐段步行路由吸附（大陆直连较慢，可开启代理软件优化）".to_string(),
+    }
+}
+
+/// 按 0.01° 路网瓦片遍历 bbox 并下载（复用 `fetch_osm_tile`，内部已是 Overpass 多镜像竞速）。
+/// 最多 100 块，超出时优先离中心近的，并置 `truncated = true`。每块之间检查 `cancel`。
+pub fn prefetch_roads_in_bbox(
+    lat_min: f64,
+    lon_min: f64,
+    lat_max: f64,
+    lon_max: f64,
+    cancel: &AtomicBool,
+) -> PrefetchRoadsResult {
+    let (lat_lo, lat_hi) = (lat_min.min(lat_max), lat_min.max(lat_max));
+    let (lon_lo, lon_hi) = (lon_min.min(lon_max), lon_min.max(lon_max));
+    if !LatLon::new(lat_lo, lon_lo).is_valid() || !LatLon::new(lat_hi, lon_hi).is_valid() {
+        return PrefetchRoadsResult {
+            fetched: 0,
+            cached: 0,
+            failed: 0,
+            truncated: false,
+        };
+    }
+
+    let (ilat0, ilon0) = tile_index(lat_lo, lon_lo);
+    let (ilat1, ilon1) = tile_index(lat_hi, lon_hi);
+    let span_lat = (ilat1 - ilat0 + 1).max(0) as u64;
+    let span_lon = (ilon1 - ilon0 + 1).max(0) as u64;
+    let truncated = span_lat.saturating_mul(span_lon) > PREFETCH_ROADS_MAX_TILES as u64;
+
+    let tiles = tiles_for_bbox(lat_lo, lon_lo, lat_hi, lon_hi, PREFETCH_ROADS_MAX_TILES);
+    let cache_path = resolve_cache_dir(None);
+    let mut fetched = 0usize;
+    let mut cached = 0usize;
+    let mut failed = 0usize;
+
+    for (ilat, ilon) in tiles {
+        if cancel.load(Ordering::Acquire) {
+            break;
+        }
+        if load_cached_tile(&cache_path, ilat, ilon).is_some() {
+            cached += 1;
+            continue;
+        }
+        let (fg, _src_tag) = fetch_osm_tile(&cache_path, ilat, ilon);
+        if fg.is_some() {
+            fetched += 1;
+        } else {
+            failed += 1;
+        }
+    }
+
+    PrefetchRoadsResult {
+        fetched,
+        cached,
+        failed,
+        truncated,
     }
 }

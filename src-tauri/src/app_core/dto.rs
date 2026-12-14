@@ -11,6 +11,7 @@ use crate::geo::LatLon;
 use crate::pace_profile::{PaceConfig, PaceHistoryPoint, PaceStyle};
 use crate::road_snap::DetourWarning;
 use crate::storage::{FavoritePlace, RoutePresetInfo, UiPrefs};
+use crate::tiles::{OfflineEstimate, OfflineJobStatus};
 use serde::{Deserialize, Serialize};
 
 /// Campus landmark point DTO.
@@ -492,4 +493,62 @@ pub struct AppStateDto {
     pub ui_prefs: UiPrefsDto,
     pub road_summary: RoadSourceSummaryDto,
     pub tick: TickStateDto,
+}
+
+/// Offline region map pack pre-download estimate DTO.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OfflineEstimateDto {
+    pub total: usize,
+    pub cached: usize,
+    pub to_download: usize,
+    pub est_bytes: u64,
+    pub over_limit: bool,
+    pub limit: usize,
+}
+
+impl From<OfflineEstimate> for OfflineEstimateDto {
+    fn from(e: OfflineEstimate) -> Self {
+        Self {
+            total: e.total,
+            cached: e.cached,
+            to_download: e.to_download,
+            est_bytes: e.est_bytes,
+            over_limit: e.over_limit,
+            limit: e.limit,
+        }
+    }
+}
+
+/// Offline region map pack background download status DTO.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OfflineJobStatusDto {
+    pub job_id: u64,
+    pub state: String,
+    pub total: usize,
+    pub done: usize,
+    pub skipped: usize,
+    pub failed: usize,
+    pub bytes: u64,
+    pub roads_state: String,
+    pub message: String,
+    pub elapsed_ms: u64,
+}
+
+impl From<OfflineJobStatus> for OfflineJobStatusDto {
+    fn from(s: OfflineJobStatus) -> Self {
+        Self {
+            job_id: s.job_id,
+            state: s.state.as_str().to_string(),
+            total: s.total,
+            done: s.done,
+            skipped: s.skipped,
+            failed: s.failed,
+            bytes: s.bytes,
+            roads_state: s.roads_state.as_str().to_string(),
+            message: s.message,
+            elapsed_ms: s.elapsed_ms,
+        }
+    }
 }

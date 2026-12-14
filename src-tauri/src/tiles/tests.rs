@@ -160,3 +160,304 @@ fn offline_layer_is_unsupported() {
 
     let _ignored = fs::remove_dir_all(&dir);
 }
+
+struct FakeOfflineSource {
+    cached: std::collections::HashSet<(String, u32, u32, u32)>,
+    pending_tile: Option<(String, u32, u32, u32)>,
+    delay_ms: u64,
+    fetch_calls: std::sync::Mutex<std::collections::HashMap<(String, u32, u32, u32), usize>>,
+}
+
+impl FakeOfflineSource {
+    fn new() -> Self {
+        Self {
+            cached: std::collections::HashSet::new(),
+            pending_tile: None,
+            delay_ms: 0,
+            fetch_calls: std::sync::Mutex::new(std::collections::HashMap::new()),
+        }
+    }
+
+    fn calls_for(&self, layer: &str, z: u32, x: u32, y: u32) -> usize {
+        self.fetch_calls
+            .lock()
+            .unwrap()
+            .get(&(layer.to_string(), z, x, y))
+            .copied()
+            .unwrap_or(0)
+    }
+}
+
+impl TileSource for FakeOfflineSource {
+    fn has_cached_on_disk(&self, layer: &str, z: u32, x: u32, y: u32) -> bool {
+        self.cached.contains(&(layer.to_string(), z, x, y))
+    }
+
+    fn fetch(&self, layer: &str, z: u32, x: u32, y: u32) -> TileFetchOutcome {
+        if self.delay_ms > 0 {
+            std::thread::sleep(Duration::from_millis(self.delay_ms));
+        }
+        {
+            let mut map = self.fetch_calls.lock().unwrap();
+            *map.entry((layer.to_string(), z, x, y)).or_insert(0) += 1;
+        }
+        if self
+            .pending_tile
+            .as_ref()
+            .is_some_and(|t| t.0 == layer && t.1 == z && t.2 == x && t.3 == y)
+        {
+            return TileFetchOutcome::Pending;
+        }
+        TileFetchOutcome::Ready {
+            png: vec![0x89, b'P', b'N', b'G', 0, 1, 2, 3],
+            from_cache: false,
+        }
+    }
+}
+
+fn wait_job_finished(timeout: Duration) -> OfflineJobStatus {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let st = job_status();
+        if st.state != JobState::Running {
+            return st;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for job: {st:?}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn tile_x_y_known_values() {
+    use super::offline_job::{lat_to_tile_y, lon_to_tile_x};
+
+    assert_eq!(lon_to_tile_x(-180.0, 1), 0);
+    assert_eq!(lon_to_tile_x(0.0, 1), 1);
+    assert_eq!(lat_to_tile_y(0.0, 1), 1);
+
+    assert_eq!(lon_to_tile_x(-180.0, 0), 0);
+    assert_eq!(lon_to_tile_x(120.0, 0), 0);
+    assert_eq!(lat_to_tile_y(39.9, 0), 0);
+    assert_eq!(
+        tile_xy_range(
+            "osm",
+            WgsBbox {
+                lat_min: -10.0,
+                lon_min: -10.0,
+                lat_max: 10.0,
+                lon_max: 10.0,
+            },
+            0
+        ),
+        (0, 0, 0, 0)
+    );
+}
+
+#[test]
+fn tile_range_orders_lat_to_y_correctly() {
+    use super::offline_job::lat_to_tile_y;
+
+    let bbox = WgsBbox {
+        lat_min: 39.9037,
+        lon_min: 116.3925,
+        lat_max: 39.9137,
+        lon_max: 116.4025,
+    };
+    let (x0, x1, y0, y1) = tile_xy_range("osm", bbox, 16);
+    assert!(x0 <= x1);
+    assert!(y0 <= y1);
+    assert_eq!(y0, lat_to_tile_y(bbox.lat_max, 16));
+    assert_eq!(y1, lat_to_tile_y(bbox.lat_min, 16));
+}
+
+#[test]
+fn count_matches_enumerate() {
+    let req = OfflineRequest {
+        layers: vec!["amap_vec".to_string(), "osm".to_string()],
+        bbox: WgsBbox {
+            lat_min: 39.900,
+            lon_min: 116.390,
+            lat_max: 39.915,
+            lon_max: 116.410,
+        },
+        z_min: 14,
+        z_max: 16,
+        include_roads: false,
+    };
+    let enumerated = enumerate_tiles(&req);
+    let counted = count_tiles(&req);
+    assert_eq!(counted, enumerated.len());
+
+    let mut manual = 0usize;
+    for layer in &req.layers {
+        for z in req.z_min..=req.z_max {
+            let (x0, x1, y0, y1) = tile_xy_range(layer, req.bbox, z);
+            manual += (x1 - x0 + 1) as usize * (y1 - y0 + 1) as usize;
+        }
+    }
+    assert_eq!(counted, manual);
+}
+
+#[test]
+fn gcj_layer_shifts_tile_range_at_z18() {
+    // 天安门附近小范围，Z18 单张瓦片约 150m，GCJ-02 偏移数百米必然跨格
+    let bbox = WgsBbox {
+        lat_min: 39.9082,
+        lon_min: 116.3970,
+        lat_max: 39.9092,
+        lon_max: 116.3980,
+    };
+    let amap = tile_xy_range("amap_vec", bbox, 18);
+    let osm = tile_xy_range("osm", bbox, 18);
+    assert_ne!(amap, osm);
+}
+
+#[test]
+fn estimate_flags_over_limit() {
+    let _guard = super::offline_job::lock_job_for_test();
+    let req = OfflineRequest {
+        layers: vec!["osm".to_string()],
+        bbox: WgsBbox {
+            lat_min: 39.80,
+            lon_min: 116.25,
+            lat_max: 40.05,
+            lon_max: 116.55,
+        },
+        z_min: 14,
+        z_max: 18,
+        include_roads: false,
+    };
+    let src = std::sync::Arc::new(FakeOfflineSource::new());
+    let est = estimate(&req, src.as_ref());
+    assert!(est.total > OFFLINE_MAX_TILES);
+    assert!(est.over_limit);
+    assert_eq!(est.limit, OFFLINE_MAX_TILES);
+
+    let err = start_job(req, src, 1000).unwrap_err();
+    assert!(err.contains("5000"), "unexpected error: {err}");
+}
+
+#[test]
+fn estimate_counts_cached_tiles() {
+    let req = OfflineRequest {
+        layers: vec!["amap_vec".to_string()],
+        bbox: WgsBbox {
+            lat_min: 39.900,
+            lon_min: 116.390,
+            lat_max: 39.920,
+            lon_max: 116.410,
+        },
+        z_min: 15,
+        z_max: 16,
+        include_roads: false,
+    };
+    let tiles = enumerate_tiles(&req);
+    assert!(tiles.len() >= 4);
+
+    let mut src = FakeOfflineSource::new();
+    let half = tiles.len() / 2;
+    for t in tiles.iter().take(half) {
+        let _ = src.cached.insert(t.clone());
+    }
+
+    let est = estimate(&req, &src);
+    assert_eq!(est.total, tiles.len());
+    assert_eq!(est.cached, half);
+    assert_eq!(est.to_download, tiles.len() - half);
+    assert!(!est.over_limit);
+    assert_eq!(est.est_bytes, (tiles.len() - half) as u64 * 20 * 1024);
+}
+
+#[test]
+fn job_can_be_cancelled() {
+    let _guard = super::offline_job::lock_job_for_test();
+    let req = OfflineRequest {
+        layers: vec!["osm".to_string()],
+        bbox: WgsBbox {
+            lat_min: 39.895,
+            lon_min: 116.385,
+            lat_max: 39.925,
+            lon_max: 116.425,
+        },
+        z_min: 16,
+        z_max: 16,
+        include_roads: false,
+    };
+    let total = count_tiles(&req);
+    assert!(total >= 20, "expected >= 20 tiles for cancel test, got {total}");
+
+    let mut src = FakeOfflineSource::new();
+    src.delay_ms = 20;
+    let src = std::sync::Arc::new(src);
+
+    let started = start_job(req, src, 1000).unwrap();
+    assert_eq!(started.state, JobState::Running);
+
+    std::thread::sleep(Duration::from_millis(60));
+    let _ = cancel_job();
+    let final_st = wait_job_finished(Duration::from_secs(5));
+
+    assert_eq!(final_st.state, JobState::Cancelled);
+    assert!(final_st.done < final_st.total);
+}
+
+#[test]
+fn job_rejects_second_concurrent_start() {
+    let _guard = super::offline_job::lock_job_for_test();
+    let req = OfflineRequest {
+        layers: vec!["osm".to_string()],
+        bbox: WgsBbox {
+            lat_min: 39.900,
+            lon_min: 116.390,
+            lat_max: 39.920,
+            lon_max: 116.410,
+        },
+        z_min: 16,
+        z_max: 16,
+        include_roads: false,
+    };
+    let mut src = FakeOfflineSource::new();
+    src.delay_ms = 25;
+    let src = std::sync::Arc::new(src);
+
+    let first = start_job(req.clone(), std::sync::Arc::clone(&src) as _, 1000).unwrap();
+    assert_eq!(first.state, JobState::Running);
+
+    let second = start_job(req, src, 1000);
+    assert!(second.is_err());
+
+    let _ = cancel_job();
+    let _ = wait_job_finished(Duration::from_secs(5));
+}
+
+#[test]
+fn pending_is_requeued_then_counted_failed() {
+    let _guard = super::offline_job::lock_job_for_test();
+    let req = OfflineRequest {
+        layers: vec!["osm".to_string()],
+        bbox: WgsBbox {
+            lat_min: 39.905,
+            lon_min: 116.395,
+            lat_max: 39.912,
+            lon_max: 116.405,
+        },
+        z_min: 15,
+        z_max: 15,
+        include_roads: false,
+    };
+    let tiles = enumerate_tiles(&req);
+    assert!(tiles.len() >= 2, "expected at least 2 tiles, got {}", tiles.len());
+    let target = tiles[0].clone();
+
+    let mut src = FakeOfflineSource::new();
+    src.pending_tile = Some(target.clone());
+    let src = std::sync::Arc::new(src);
+
+    let _ = start_job(req, std::sync::Arc::clone(&src) as _, 1000).unwrap();
+    let final_st = wait_job_finished(Duration::from_secs(5));
+
+    assert_eq!(final_st.state, JobState::Done);
+    assert_eq!(final_st.failed, 1);
+    assert_eq!(final_st.done, tiles.len() - 1);
+    assert_eq!(src.calls_for(&target.0, target.1, target.2, target.3), 4);
+}
