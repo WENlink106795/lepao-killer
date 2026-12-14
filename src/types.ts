@@ -328,3 +328,36 @@ export interface UpdateInfo {
   htmlUrl: string;
   downloadable: boolean;
 }
+
+export interface OfflineArea {
+  latMin: number;
+  lonMin: number;
+  latMax: number;
+  lonMax: number;
+}
+
+export interface OfflineEstimate {
+  total: number;
+  cached: number;
+  toDownload: number;
+  estBytes: number;
+  overLimit: boolean;
+  limit: number;
+}
+
+export type OfflineJobState = 'idle' | 'running' | 'done' | 'cancelled' | 'failed';
+
+export type OfflineRoadsState = 'skipped' | 'pending' | 'ok' | 'fallback';
+
+export interface OfflineJobStatus {
+  jobId: number;
+  state: OfflineJobState;
+  total: number;
+  done: number;
+  skipped: number;
+  failed: number;
+  bytes: number;
+  roadsState: OfflineRoadsState;
+  message: string;
+  elapsedMs: number;
+}

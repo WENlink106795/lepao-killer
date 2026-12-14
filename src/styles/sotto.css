@@ -1400,3 +1400,27 @@ html.sotto-tip-hide-cursor * {
   flex-direction: column;
   gap: 3px;
 }
+
+/* Offline Region Map Pack */
+.map-box-select {
+  position: absolute;
+  pointer-events: none;
+  border: 1.5px dashed var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border-radius: 4px;
+  z-index: 6;
+}
+.offline-progress-pill {
+  height: 23px;
+  padding: 0 8px;
+  font-size: 0.65rem;
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 36%, transparent);
+  background: var(--accent-soft);
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-soft), border-color var(--dur-fast) var(--ease-soft);
+}
+.offline-progress-pill:hover {
+  border-color: color-mix(in srgb, var(--accent) 56%, var(--border-strong));
+  background: var(--accent-soft-strong);
+}

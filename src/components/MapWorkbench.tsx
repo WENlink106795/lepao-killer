@@ -8,12 +8,15 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, haversineM, wgs84ToGcj02 } from '../api';
+import { useOfflineJob } from '../hooks/useOfflineJob';
 import type {
   CampusProfile,
   FavoriteSpot,
   LatLon,
   MapLayerId,
   NavTab,
+  OfflineArea,
+  OfflineJobStatus,
   RejoinGuide,
   RoadEdge,
   RoadSourceSummary,
@@ -30,6 +33,7 @@ import {
   MapToolbar,
   StartGuideBar,
 } from './map/MapHudOverlays';
+import { OfflineDownloadModal } from './map/OfflineDownloadModal';
 import {
   chooseScaleBar,
   computeViewportBbox,
@@ -89,6 +93,8 @@ interface MapWorkbenchProps {
   onToggleSegSnap: (segIdx: number) => void;
   onJoystickMove: (bearingDeg: number, strength: number) => void;
   onJoystickRelease: () => void;
+  onNotify?: (level: 'success' | 'warn' | 'danger' | 'info', message: string) => void;
+  onOfflineJobFinished?: (status: OfflineJobStatus) => void;
 }
 
 export function MapWorkbench(props: MapWorkbenchProps) {
@@ -117,6 +123,13 @@ export function MapWorkbench(props: MapWorkbenchProps) {
   const [tileTick, setTileTick] = useState(0);
   const [dragPreview, setDragPreview] = useState<{ index: number; pos: LatLon } | null>(null);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; pt: LatLon; waypointIndex?: number } | null>(null);
+  const [boxSelectMode, setBoxSelectMode] = useState(false);
+  const [boxDrag, setBoxDrag] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
+  const [boxArea, setBoxArea] = useState<OfflineArea | null>(null);
+  const [offlineModalOpen, setOfflineModalOpen] = useState(false);
+  const [modalViewportArea, setModalViewportArea] = useState<OfflineArea>(() =>
+    computeViewportBbox(campus.defaultStart, 17, 720, 520, isGcjMapLayer(mapLayer))
+  );
   const tileLoaderRef = useRef<TileLoader | null>(null);
   const prevCacheEpochRef = useRef(props.tileCacheEpoch);
   const roadReqSeqRef = useRef(0);
@@ -127,7 +140,13 @@ export function MapWorkbench(props: MapWorkbenchProps) {
     | { kind: 'none' }
     | { kind: 'pan'; startX: number; startY: number; origCenter: LatLon; moved: boolean; suppressClick: boolean }
     | { kind: 'waypoint'; index: number; origPos: LatLon; moved: boolean }
+    | { kind: 'box'; startX: number; startY: number }
   >({ kind: 'none' });
+
+  const offlineJob = useOfflineJob({
+    onNotify: (level, msg) => props.onNotify?.(level, msg),
+    onFinished: (status) => props.onOfflineJobFinished?.(status),
+  });
 
   const applyZoom = useCallback((next: number | ((prev: number) => number)) => {
     const resolved = typeof next === 'function' ? next(zoomRef.current) : next;
@@ -150,9 +169,23 @@ export function MapWorkbench(props: MapWorkbenchProps) {
     }
   }, [focusRequest, applyCenter, applyZoom]);
 
+  const isGcj = isGcjMapLayer(mapLayer);
+  const getViewportBbox = useCallback(
+    () => computeViewportBbox(center, zoom, canvasSize.w, canvasSize.h, isGcj),
+    [canvasSize, center, zoom, isGcj]
+  );
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
+      if (boxSelectMode) {
+        if (dragRef.current.kind === 'box') dragRef.current = { kind: 'none' };
+        setBoxDrag(null);
+        setBoxSelectMode(false);
+        setModalViewportArea(getViewportBbox());
+        setOfflineModalOpen(true);
+        return;
+      }
       if (dragRef.current.kind === 'waypoint') {
         dragRef.current = { kind: 'none' };
         setDragPreview(null);
@@ -163,7 +196,7 @@ export function MapWorkbench(props: MapWorkbenchProps) {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [contextMenu, pickStartMode, pickSpotMode, props.onCancelPickSpot]);
+  }, [boxSelectMode, contextMenu, pickStartMode, pickSpotMode, props.onCancelPickSpot, getViewportBbox]);
 
   useEffect(() => {
     if (dragFallbackTimerRef.current !== null) {
@@ -210,12 +243,6 @@ export function MapWorkbench(props: MapWorkbenchProps) {
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-
-  const isGcj = isGcjMapLayer(mapLayer);
-  const getViewportBbox = useCallback(
-    () => computeViewportBbox(center, zoom, canvasSize.w, canvasSize.h, isGcj),
-    [canvasSize, center, zoom, isGcj]
-  );
 
   useEffect(() => {
     if (!showRoads || zoom < 14) { setRoadEdges([]); return; }
@@ -347,9 +374,26 @@ export function MapWorkbench(props: MapWorkbenchProps) {
     const rect = e.currentTarget.getBoundingClientRect();
     const cx = e.clientX - rect.left;
     const cy = e.clientY - rect.top;
+    if (boxSelectMode) {
+      if (e.button === 0) {
+        e.currentTarget.setPointerCapture(e.pointerId);
+        dragRef.current = { kind: 'box', startX: cx, startY: cy };
+        setBoxDrag({ x0: cx, y0: cy, x1: cx, y1: cy });
+      }
+      return;
+    }
     const forcePan = e.button === 1 || (e.button === 0 && e.shiftKey);
     if (!forcePan) {
-      const hit = hitTestPoint(cx, cy);
+      if (boxSelectMode) {
+      setHoverHandle(false);
+      if (e.currentTarget.hasAttribute('data-tip')) {
+        e.currentTarget.removeAttribute('data-tip');
+        e.currentTarget.removeAttribute('data-tip-title');
+      }
+      return;
+    }
+
+    const hit = hitTestPoint(cx, cy);
       if (hit?.kind === 'waypoint' && activeTab === 'plan' && e.button === 0) {
         e.currentTarget.setPointerCapture(e.pointerId);
         dragRef.current = { kind: 'waypoint', index: hit.index, origPos: route.waypoints[hit.index], moved: false };
@@ -371,6 +415,10 @@ export function MapWorkbench(props: MapWorkbenchProps) {
     setCursorWgs(canvasToWgs(cx, cy));
     const drag = dragRef.current;
 
+    if (drag.kind === 'box') {
+      setBoxDrag({ x0: drag.startX, y0: drag.startY, x1: cx, y1: cy });
+      return;
+    }
     if (drag.kind === 'waypoint') {
       drag.moved = true;
       setDragPreview({ index: drag.index, pos: canvasToWgs(cx, cy) });
@@ -385,6 +433,15 @@ export function MapWorkbench(props: MapWorkbenchProps) {
         const dispOrig = toDisplayCoord(drag.origCenter, isGcj);
         const origPx = latLonToWorldPx(dispOrig.lat, dispOrig.lon, z);
         applyCenter(fromDisplayCoord(worldPxToLatLon(origPx.x - dx, origPx.y - dy, z), isGcj));
+      }
+      return;
+    }
+
+    if (boxSelectMode) {
+      setHoverHandle(false);
+      if (e.currentTarget.hasAttribute('data-tip')) {
+        e.currentTarget.removeAttribute('data-tip');
+        e.currentTarget.removeAttribute('data-tip-title');
       }
       return;
     }
@@ -413,6 +470,26 @@ export function MapWorkbench(props: MapWorkbenchProps) {
     dragRef.current = { kind: 'none' };
     setIsPanning(false);
 
+    if (drag.kind === 'box') {
+      setBoxDrag(null);
+      if (Math.abs(cx - drag.startX) < 20 || Math.abs(cy - drag.startY) < 20) {
+        props.onNotify?.('info', '框选区域太小，请按住左键拖出更大的矩形范围');
+        return;
+      }
+      const p1 = canvasToWgs(drag.startX, drag.startY);
+      const p2 = canvasToWgs(cx, cy);
+      setBoxArea({
+        latMin: Math.min(p1.lat, p2.lat),
+        lonMin: Math.min(p1.lon, p2.lon),
+        latMax: Math.max(p1.lat, p2.lat),
+        lonMax: Math.max(p1.lon, p2.lon),
+      });
+      setBoxSelectMode(false);
+      setModalViewportArea(getViewportBbox());
+      setOfflineModalOpen(true);
+      return;
+    }
+
     if (drag.kind === 'waypoint') {
       if (drag.moved) {
         props.onMovePoint(drag.index, canvasToWgs(cx, cy), true);
@@ -434,6 +511,7 @@ export function MapWorkbench(props: MapWorkbenchProps) {
 
   const handleContextMenu = (e: React.MouseEvent<HTMLCanvasElement>) => {
     e.preventDefault();
+    if (boxSelectMode) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const cx = e.clientX - rect.left;
     const cy = e.clientY - rect.top;
@@ -513,10 +591,12 @@ export function MapWorkbench(props: MapWorkbenchProps) {
         refreshingRoads={refreshingRoads}
         pickStartMode={pickStartMode}
         pickSpotMode={pickSpotMode}
+        boxSelectMode={boxSelectMode}
         teleportLocked={teleportLocked}
         activeTab={activeTab}
         zoom={zoom}
         tileStats={tileStats}
+        offlineJob={offlineJob.status}
         onChangeLayer={props.onChangeLayer}
         onToggleShowRoads={props.onToggleShowRoads}
         onRefreshRoadsClick={() => {
@@ -524,6 +604,12 @@ export function MapWorkbench(props: MapWorkbenchProps) {
           void Promise.resolve(props.onRefreshRoads(getViewportBbox())).finally(() => setRefreshingRoads(false));
         }}
         onTogglePickStart={() => setPickStartMode((v) => !v)}
+        onOpenOfflineModal={() => {
+          setBoxSelectMode(false);
+          setBoxDrag(null);
+          setModalViewportArea(getViewportBbox());
+          setOfflineModalOpen(true);
+        }}
         onRetryTilesClick={() => { getTileLoader().retryAllFailed(); props.onRetryTiles(); }}
         onZoomIn={() => applyZoom((z) => Math.min(19, z + 1))}
         onZoomOut={() => applyZoom((z) => Math.max(4, z - 1))}
@@ -539,10 +625,22 @@ export function MapWorkbench(props: MapWorkbenchProps) {
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
-          onPointerCancel={() => { dragRef.current = { kind: 'none' }; setIsPanning(false); setDragPreview(null); }}
+          onPointerCancel={() => { dragRef.current = { kind: 'none' }; setIsPanning(false); setDragPreview(null); setBoxDrag(null); }}
           onContextMenu={handleContextMenu}
           onWheel={handleWheel}
         />
+
+        {boxSelectMode && boxDrag && (
+          <div
+            className="map-box-select"
+            style={{
+              left: Math.min(boxDrag.x0, boxDrag.x1),
+              top: Math.min(boxDrag.y0, boxDrag.y1),
+              width: Math.abs(boxDrag.x1 - boxDrag.x0),
+              height: Math.abs(boxDrag.y1 - boxDrag.y0),
+            }}
+          />
+        )}
 
         {showStartGuide && (
           <StartGuideBar
@@ -587,6 +685,33 @@ export function MapWorkbench(props: MapWorkbenchProps) {
           roadSummary={roadSummary}
         />
       </div>
+
+      <OfflineDownloadModal
+        open={offlineModalOpen}
+        viewportArea={modalViewportArea}
+        boxArea={boxArea}
+        currentLayer={mapLayer}
+        job={offlineJob.status}
+        onClose={() => setOfflineModalOpen(false)}
+        onRequestBoxSelect={() => {
+          setOfflineModalOpen(false);
+          setPickStartMode(false);
+          setContextMenu(null);
+          setBoxSelectMode(true);
+        }}
+        onStart={(req) => {
+          void offlineJob.start({
+            layers: req.layers,
+            zMin: req.zMin,
+            zMax: req.zMax,
+            includeRoads: req.includeRoads,
+            ...req.area,
+          });
+        }}
+        onCancelJob={() => {
+          void offlineJob.cancel();
+        }}
+      />
     </section>
   );
 }

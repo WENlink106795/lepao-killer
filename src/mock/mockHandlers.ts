@@ -3,11 +3,13 @@
  * Replaces the monolithic switch statement with small per-command handlers.
  */
 
-import { formatPaceS, wgs84ToGcj02 } from '../geo';
+import { formatPaceS, haversineM, wgs84ToGcj02 } from '../geo';
 import type {
   FavoriteSpot,
   LoopType,
   NetworkReport,
+  OfflineEstimate,
+  OfflineJobStatus,
   PaceConfig,
   PreflightReport,
   PresetEntry,
@@ -29,6 +31,149 @@ import {
 } from './mockState';
 
 type MockHandler = (m: MockInternals, args: Record<string, unknown>) => unknown;
+
+const OFFLINE_MOCK_LIMIT = 5000;
+const OFFLINE_TILES_PER_KM2: Record<number, number> = {
+  14: 0.25,
+  15: 1.0,
+  16: 4.0,
+  17: 16.0,
+  18: 64.0,
+};
+
+interface MockOfflineJobState {
+  status: OfflineJobStatus;
+  includeRoads: boolean;
+  startedAt: number;
+}
+
+const mockOfflineJob: MockOfflineJobState = {
+  status: {
+    jobId: 0,
+    state: 'idle',
+    total: 0,
+    done: 0,
+    skipped: 0,
+    failed: 0,
+    bytes: 0,
+    roadsState: 'skipped',
+    message: '',
+    elapsedMs: 0,
+  },
+  includeRoads: false,
+  startedAt: 0,
+};
+
+function computeMockOfflineEstimate(args: Record<string, unknown>): OfflineEstimate {
+  const rawLayers = Array.isArray(args.layers) ? args.layers.map(String) : [];
+  const layers = Array.from(new Set(rawLayers.filter((l) => l && l !== 'offline')));
+  if (layers.length === 0) {
+    throw new Error('请至少选择一个底图图层');
+  }
+  const zMin = Number(args.zMin);
+  const zMax = Number(args.zMax);
+  if (!Number.isInteger(zMin) || !Number.isInteger(zMax) || zMin < 14 || zMax > 18 || zMin > zMax) {
+    throw new Error('层级需在 Z14~Z18 之间');
+  }
+  const latMin = Number(args.latMin);
+  const lonMin = Number(args.lonMin);
+  const latMax = Number(args.latMax);
+  const lonMax = Number(args.lonMax);
+  if (
+    !Number.isFinite(latMin) || !Number.isFinite(lonMin) ||
+    !Number.isFinite(latMax) || !Number.isFinite(lonMax) ||
+    latMax <= latMin || lonMax <= lonMin
+  ) {
+    throw new Error('框选范围坐标无效');
+  }
+
+  const midLat = (latMin + latMax) / 2;
+  const midLon = (lonMin + lonMax) / 2;
+  const widthKm = haversineM({ lat: midLat, lon: lonMin }, { lat: midLat, lon: lonMax }) / 1000;
+  const heightKm = haversineM({ lat: latMin, lon: midLon }, { lat: latMax, lon: midLon }) / 1000;
+  const areaKm2 = Math.max(0.01, widthKm * heightKm);
+
+  let zoomCoefSum = 0;
+  for (let z = zMin; z <= zMax; z++) {
+    zoomCoefSum += OFFLINE_TILES_PER_KM2[z] ?? 16;
+  }
+  const perLayer = Math.max(zMax - zMin + 1, Math.round(areaKm2 * zoomCoefSum));
+  const total = perLayer * layers.length;
+  const cached = 0;
+  const toDownload = total - cached;
+  return {
+    total,
+    cached,
+    toDownload,
+    estBytes: toDownload * 32 * 1024,
+    overLimit: toDownload > OFFLINE_MOCK_LIMIT,
+    limit: OFFLINE_MOCK_LIMIT,
+  };
+}
+
+function handleOfflineStart(args: Record<string, unknown>): OfflineJobStatus {
+  if (mockOfflineJob.status.state === 'running') {
+    throw new Error('已有离线包正在下载，请等待完成或先取消');
+  }
+  const est = computeMockOfflineEstimate(args);
+  if (est.overLimit) {
+    throw new Error('超过单次上限 5000 张，请缩小范围或降低最高层级');
+  }
+  const includeRoads = Boolean(args.includeRoads);
+  mockOfflineJob.includeRoads = includeRoads;
+  mockOfflineJob.startedAt = Date.now();
+  mockOfflineJob.status = {
+    jobId: mockOfflineJob.status.jobId + 1,
+    state: 'running',
+    total: est.total,
+    done: 0,
+    skipped: 0,
+    failed: 0,
+    bytes: 0,
+    roadsState: includeRoads ? 'pending' : 'skipped',
+    message: `正在下载离线包（0/${est.total}）…`,
+    elapsedMs: 0,
+  };
+  return structuredClone(mockOfflineJob.status);
+}
+
+function handleOfflineStatus(m: MockInternals): OfflineJobStatus {
+  const s = mockOfflineJob.status;
+  if (s.state === 'running') {
+    const step = Math.max(1, Math.ceil(s.total / 10));
+    s.done = Math.min(s.total, s.done + step);
+    s.bytes = s.done * 32 * 1024;
+    s.elapsedMs = Date.now() - mockOfflineJob.startedAt;
+    if (s.done >= s.total) {
+      s.state = 'done';
+      s.roadsState = mockOfflineJob.includeRoads ? 'ok' : 'skipped';
+      if (mockOfflineJob.includeRoads) {
+        m.state.roadSummary = { label: 'OSM 缓存', edgeCount: mockRoadEdges.length, sourceType: 'cache' };
+      }
+      m.state.tick.tileStats.cachedCount += s.done;
+      const mb = (s.bytes / (1024 * 1024)).toFixed(1);
+      s.message = `已下载 ${s.done} 张、跳过 ${s.skipped} 张、失败 ${s.failed} 张，约 ${mb} MB${mockOfflineJob.includeRoads ? '；路网：已缓存' : ''}`;
+      appendMockLog(m, 'success', s.message);
+    } else {
+      s.message = `正在下载离线包（${s.done}/${s.total}）…`;
+    }
+  }
+  return structuredClone(s);
+}
+
+function handleOfflineCancel(m: MockInternals): OfflineJobStatus {
+  const s = mockOfflineJob.status;
+  if (s.state === 'running') {
+    s.state = 'cancelled';
+    s.elapsedMs = Date.now() - mockOfflineJob.startedAt;
+    if (s.roadsState === 'pending') {
+      s.roadsState = 'skipped';
+    }
+    s.message = `已取消下载，已保存 ${s.done} 张瓦片`;
+    appendMockLog(m, 'info', s.message);
+  }
+  return structuredClone(s);
+}
 
 function handleSearchPlace(m: MockInternals, args: Record<string, unknown>) {
   const q = String(args.query ?? '').trim();
@@ -409,6 +554,10 @@ const MOCK_HANDLERS: Record<string, MockHandler> = {
   download_update: () => {
     throw new Error('浏览器预览模式不支持下载更新');
   },
+  offline_download_estimate: (_m, a) => computeMockOfflineEstimate(a),
+  offline_download_start: (_m, a) => handleOfflineStart(a),
+  offline_download_status: (m) => handleOfflineStatus(m),
+  offline_download_cancel: (m) => handleOfflineCancel(m),
 };
 
 /** Executes a mock Tauri IPC command against the in-memory browser sandbox. */

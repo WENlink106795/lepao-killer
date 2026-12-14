@@ -441,6 +441,10 @@ export default function App() {
           onToggleSegSnap={(segIdx) => void actions.runIpc(async () => actions.applyRoute(await api.route_toggle_segment_snap({ segIdx })), '切换路段吸附模式失败')}
           onJoystickMove={actions.handleJoystickMove}
           onJoystickRelease={actions.handleJoystickStop}
+          onNotify={showToast}
+          onOfflineJobFinished={() => {
+            void api.get_app_state().then(setApp).catch(() => undefined);
+          }}
         />
 
         <RightRail

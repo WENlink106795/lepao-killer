@@ -7,6 +7,7 @@ import { useRef, useState } from 'react';
 import {
   Copy,
   Crosshair,
+  Download,
   Link2,
   Loader2,
   LocateFixed,
@@ -22,7 +23,7 @@ import {
   Unlink2,
   X,
 } from 'lucide-react';
-import type { LatLon, MapLayerId, NavTab, RoadSourceSummary, TileStats } from '../../types';
+import type { LatLon, MapLayerId, NavTab, OfflineJobStatus, RoadSourceSummary, TileStats } from '../../types';
 import { LAYER_OPTIONS } from './mapProjection';
 
 interface MapToolbarProps {
@@ -31,14 +32,17 @@ interface MapToolbarProps {
   refreshingRoads: boolean;
   pickStartMode: boolean;
   pickSpotMode: boolean;
+  boxSelectMode?: boolean;
   teleportLocked?: boolean;
   activeTab: NavTab;
   zoom: number;
   tileStats: TileStats;
+  offlineJob?: OfflineJobStatus | null;
   onChangeLayer: (layer: MapLayerId) => void;
   onToggleShowRoads: (show: boolean) => void;
   onRefreshRoadsClick: () => void;
   onTogglePickStart: () => void;
+  onOpenOfflineModal?: () => void;
   onRetryTilesClick: () => void;
   onZoomIn: () => void;
   onZoomOut: () => void;
@@ -49,13 +53,24 @@ interface MapToolbarProps {
 
 /** Compact 2-row map toolbar for layers, roads, zoom, and quick camera actions. */
 export function MapToolbar(props: MapToolbarProps) {
-  const hintText = props.pickSpotMode
-    ? '点选模式：左键拾取地点坐标 · Esc 取消'
-    : props.pickStartMode
-      ? '点选起点：左键点击地图任意位置 · Esc 取消'
-      : props.activeTab === 'plan'
-        ? '左键加点 · 拖拽改线 · 右键控制点弹菜单 · 滚轮缩放'
-        : '滚轮缩放 · 拖拽平移 · 右键菜单';
+  const hintText = props.boxSelectMode
+    ? '框选模式：按住左键拖出下载范围 · Esc 取消'
+    : props.pickSpotMode
+      ? '点选模式：左键拾取地点坐标 · Esc 取消'
+      : props.pickStartMode
+        ? '点选起点：左键点击地图任意位置 · Esc 取消'
+        : props.activeTab === 'plan'
+          ? '左键加点 · 拖拽改线 · 右键控制点弹菜单 · 滚轮缩放'
+          : '滚轮缩放 · 拖拽平移 · 右键菜单';
+
+  const offlineRunning = props.offlineJob?.state === 'running';
+  const offlineProcessed = props.offlineJob
+    ? props.offlineJob.done + props.offlineJob.skipped + props.offlineJob.failed
+    : 0;
+  const offlinePct =
+    props.offlineJob && props.offlineJob.total > 0
+      ? Math.min(100, Math.round((offlineProcessed / props.offlineJob.total) * 100))
+      : 0;
 
   return (
     <div className="map-toolbar">
@@ -121,6 +136,31 @@ export function MapToolbar(props: MapToolbarProps) {
           >
             瓦片 {props.tileStats.memoryCount + props.tileStats.cachedCount} · 失败 {props.tileStats.failedCount}
           </span>
+          {props.onOpenOfflineModal && (
+            offlineRunning ? (
+              <button
+                type="button"
+                className="status-pill offline-progress-pill"
+                onClick={props.onOpenOfflineModal}
+                data-tip-title="离线地图包下载中"
+                data-tip={`正在后台下载离线瓦片（${offlineProcessed}/${props.offlineJob?.total ?? 0}），点击查看详情或取消下载。`}
+              >
+                <Download size={11} />
+                离线包 {offlinePct}%
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-secondary btn-xs"
+                onClick={props.onOpenOfflineModal}
+                data-tip-title="下载离线地图包"
+                data-tip="把当前视野或框选范围的地图瓦片（可选同时下载路网）保存到本地，断网或网络差时也能流畅使用。"
+              >
+                <Download size={11} />
+                离线包
+              </button>
+            )
+          )}
           <button
             type="button"
             className="btn btn-secondary btn-xs"
@@ -158,7 +198,13 @@ export function MapToolbar(props: MapToolbarProps) {
           路线
         </button>
 
-        <span style={{ marginLeft: 'auto', fontSize: '0.68rem', color: props.pickSpotMode || props.pickStartMode ? 'var(--accent)' : 'var(--text-tertiary)' }}>
+        <span
+          style={{
+            marginLeft: 'auto',
+            fontSize: '0.68rem',
+            color: props.boxSelectMode || props.pickSpotMode || props.pickStartMode ? 'var(--accent)' : 'var(--text-tertiary)',
+          }}
+        >
           {hintText}
         </span>
       </div>

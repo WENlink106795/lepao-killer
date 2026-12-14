@@ -15,6 +15,9 @@ import type {
   LoopType,
   MapLayerId,
   NetworkReport,
+  OfflineArea,
+  OfflineEstimate,
+  OfflineJobStatus,
   PaceConfig,
   PlaceSearchResult,
   PreflightReport,
@@ -188,4 +191,13 @@ export const api = {
     ipc('probe_network', args ?? {}),
   check_update: (): Promise<UpdateInfo> => ipc('check_update'),
   download_update: (): Promise<string> => ipc('download_update'),
+
+  offline_download_estimate: (
+    args: { layers: MapLayerId[]; zMin: number; zMax: number } & OfflineArea
+  ): Promise<OfflineEstimate> => ipc('offline_download_estimate', { ...args }),
+  offline_download_start: (
+    args: { layers: MapLayerId[]; zMin: number; zMax: number; includeRoads: boolean } & OfflineArea
+  ): Promise<OfflineJobStatus> => ipc('offline_download_start', { ...args }),
+  offline_download_status: (): Promise<OfflineJobStatus> => ipc('offline_download_status'),
+  offline_download_cancel: (): Promise<OfflineJobStatus> => ipc('offline_download_cancel'),
 };
