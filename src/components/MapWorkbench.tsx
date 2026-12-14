@@ -39,8 +39,10 @@ import {
   tileUrlPreview,
   toDisplayCoord,
   unprojectCanvasToWgs,
+  visibleTileRange,
   worldPxToLatLon,
 } from './map/mapProjection';
+import { TileLoader } from './map/tileLoader';
 import { isTauriRuntime } from '../api';
 
 interface MapWorkbenchProps {
@@ -64,6 +66,7 @@ interface MapWorkbenchProps {
   tileStats: TileStats;
   roadSummary: RoadSourceSummary;
   focusRequest: { target: LatLon; zoom?: number; seq: number } | null;
+  tileCacheEpoch?: number;
   locatingGps?: boolean;
   pickSpotMode?: boolean;
   teleportLocked?: boolean;
@@ -111,7 +114,8 @@ export function MapWorkbench(props: MapWorkbenchProps) {
   const [hoverHandle, setHoverHandle] = useState(false);
   const [tileTick, setTileTick] = useState(0);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; pt: LatLon } | null>(null);
-  const tileImagesRef = useRef<Map<string, HTMLImageElement | 'loading' | 'error'>>(new Map());
+  const tileLoaderRef = useRef<TileLoader | null>(null);
+  const prevCacheEpochRef = useRef(props.tileCacheEpoch);
   const dragRef = useRef<
     | { kind: 'none' }
     | { kind: 'pan'; startX: number; startY: number; origCenter: LatLon; moved: boolean; suppressClick: boolean }
@@ -217,33 +221,46 @@ export function MapWorkbench(props: MapWorkbenchProps) {
     return list;
   }, [activeTab, route.mode, route.loopType, route.waypoints]);
 
-  const ensureTile = useCallback((layer: MapLayerId, z: number, tx: number, ty: number) => {
-    if (layer === 'offline') return null;
-    const key = `${layer}/${z}/${tx}/${ty}`;
-    const cache = tileImagesRef.current;
-    const existing = cache.get(key);
-    if (existing && existing !== 'loading' && existing !== 'error') return existing;
-    if (existing === 'loading' || existing === 'error') return null;
-
-    cache.set(key, 'loading');
-    const loadFromSrc = (src: string) => {
-      const img = new Image();
-      img.crossOrigin = 'anonymous';
-      img.onload = () => { cache.set(key, img); setTileTick((n) => (n + 1) % 100000); };
-      img.onerror = () => { cache.set(key, 'error'); };
-      img.src = src;
-    };
-    if (isTauriRuntime()) {
-      void api.fetch_map_tile({ layer, z, x: tx, y: ty })
-        .then((res) => (res.dataUrl ? loadFromSrc(res.dataUrl) : cache.set(key, 'error')))
-        .catch(() => cache.set(key, 'error'));
-    } else {
-      const url = tileUrlPreview(layer, z, tx, ty);
-      if (url) loadFromSrc(url);
-      else cache.set(key, 'error');
+  const getTileLoader = useCallback(() => {
+    if (!tileLoaderRef.current) {
+      tileLoaderRef.current = new TileLoader({
+        fetchTile: async (layer, z, x, y) => {
+          if (isTauriRuntime()) {
+            return api.fetch_map_tile({ layer, z, x, y });
+          }
+          const url = tileUrlPreview(layer, z, x, y);
+          if (!url) {
+            return { dataUrl: null, fromCache: false, failed: false, status: 'offline', retryAfterMs: 0 };
+          }
+          return { dataUrl: url, fromCache: false, failed: false, status: 'ok', retryAfterMs: 0 };
+        },
+        loadImage: (src) =>
+          new Promise<CanvasImageSource>((resolve, reject) => {
+            const img = new Image();
+            img.crossOrigin = 'anonymous';
+            img.onload = () => resolve(img);
+            img.onerror = () => reject(new Error('Tile image load failed'));
+            img.src = src;
+          }),
+        onChange: () => setTileTick((n) => (n + 1) % 100000),
+      });
     }
-    return null;
+    return tileLoaderRef.current;
   }, []);
+
+  useEffect(() => {
+    return () => {
+      tileLoaderRef.current?.dispose();
+      tileLoaderRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (props.tileCacheEpoch === prevCacheEpochRef.current) return;
+    prevCacheEpochRef.current = props.tileCacheEpoch;
+    tileLoaderRef.current?.clear();
+    setTileTick((n) => (n + 1) % 100000);
+  }, [props.tileCacheEpoch]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -255,18 +272,24 @@ export function MapWorkbench(props: MapWorkbenchProps) {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
+    const loader = getTileLoader();
+    const vt = visibleTileRange(center, zoom, canvasSize.w, canvasSize.h, isGcj);
+    loader.setViewport({ layer: mapLayer, z: zoom, tiles: vt.tiles, center: vt.centerTile });
+
     ctx.save();
     ctx.scale(dpr, dpr);
     drawMapScene(ctx, {
       cw: canvasSize.w, ch: canvasSize.h, center, zoom, isGcj, mapLayer, showRoads, roadEdges,
       landmarks: campus.landmarks, favorites, route, trail, rejoinGuide, checkpoints, simMode,
-      startPos, currentPos, headingDeg, activeTab, midpointHandles, wgsToCanvas, ensureTile,
+      startPos, currentPos, headingDeg, activeTab, midpointHandles, wgsToCanvas,
+      visibleTiles: vt.tiles,
+      getTileDrawOps: (l, z, x, y) => loader.getDrawOps(l, z, x, y),
     });
     ctx.restore();
   }, [
     canvasSize, center, zoom, isGcj, mapLayer, showRoads, roadEdges, campus.landmarks, favorites,
     route, trail, rejoinGuide, checkpoints, simMode, startPos, currentPos, headingDeg,
-    activeTab, midpointHandles, wgsToCanvas, ensureTile, tileTick,
+    activeTab, midpointHandles, wgsToCanvas, getTileLoader, tileTick,
   ]);
 
   const hitTestPoint = (cx: number, cy: number) => {
@@ -439,7 +462,7 @@ export function MapWorkbench(props: MapWorkbenchProps) {
           void Promise.resolve(props.onRefreshRoads(getViewportBbox())).finally(() => setRefreshingRoads(false));
         }}
         onTogglePickStart={() => setPickStartMode((v) => !v)}
-        onRetryTilesClick={() => { tileImagesRef.current.clear(); setTileTick((n) => n + 1); props.onRetryTiles(); }}
+        onRetryTilesClick={() => { getTileLoader().retryAllFailed(); props.onRetryTiles(); }}
         onZoomIn={() => applyZoom((z) => Math.min(19, z + 1))}
         onZoomOut={() => applyZoom((z) => Math.max(4, z - 1))}
         onFocusCurrent={() => { userPannedRef.current = false; applyCenter(currentPos); }}

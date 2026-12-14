@@ -8,11 +8,11 @@ use std::time::Duration;
 const TILE_TIMEOUT_SECS: u64 = 5;
 
 const AMAP_VEC_URL: &str =
-    "https://webrd01.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}";
+    "https://webrd0{sub}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}";
 const AMAP_SAT_URL: &str =
-    "https://webst01.is.autonavi.com/appmaptile?style=6&x={x}&y={y}&z={z}";
+    "https://webst0{sub}.is.autonavi.com/appmaptile?style=6&x={x}&y={y}&z={z}";
 const AMAP_SAT_OVERLAY_URL: &str =
-    "https://webst01.is.autonavi.com/appmaptile?style=8&x={x}&y={y}&z={z}";
+    "https://webst0{sub}.is.autonavi.com/appmaptile?style=8&x={x}&y={y}&z={z}";
 const OSM_TILE_URL: &str = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
 
 static HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
@@ -102,7 +102,9 @@ where
 }
 
 fn format_tile_url(tpl: &str, z: u32, x: u32, y: u32) -> String {
-    tpl.replace("{z}", &z.to_string())
+    let sub = (x.wrapping_add(y) % 4) + 1;
+    tpl.replace("{sub}", &sub.to_string())
+        .replace("{z}", &z.to_string())
         .replace("{x}", &x.to_string())
         .replace("{y}", &y.to_string())
 }

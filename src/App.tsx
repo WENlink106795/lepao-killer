@@ -57,6 +57,7 @@ export default function App() {
   const [guideOpen, setGuideOpen] = useState<boolean>(() => !readStorageFlag('sotto.guideSeen.v122', false));
   const [contextPrompt, setContextPrompt] = useState<ContextualPromptKind | null>(null);
   const [focusRequest, setFocusRequest] = useState<{ target: LatLon; zoom?: number; seq: number } | null>(null);
+  const [tileCacheEpoch, setTileCacheEpoch] = useState(0);
   const focusSeqRef = useRef(0);
 
   const showToast = useCallback(
@@ -339,6 +340,7 @@ export default function App() {
           tileStats={app.tick.tileStats}
           roadSummary={app.roadSummary}
           focusRequest={focusRequest}
+          tileCacheEpoch={tileCacheEpoch}
           locatingGps={locatingGps}
           pickSpotMode={pickSpotMode}
           teleportLocked={teleportLocked}
@@ -471,7 +473,7 @@ export default function App() {
           }}
           onSaveAmapKey={(amapKey) => { actions.updateUiPrefs({ ...app.uiPrefs, amapKey }); showToast('success', amapKey ? '已保存高德 Web Key' : '已清空高德 Web Key'); }}
           onReadMumuGps={actions.handleReadMumuGps}
-          onClearTileCache={() => void actions.runIpc(async () => { await api.clear_tile_cache(); showToast('info', '已清空地图瓦片缓存'); }, '清空瓦片缓存失败')}
+          onClearTileCache={() => void actions.runIpc(async () => { await api.clear_tile_cache(); setTileCacheEpoch((n) => n + 1); showToast('info', '已清空地图瓦片缓存'); }, '清空瓦片缓存失败')}
           onClearLogs={() => void actions.runIpc(async () => { actions.applyTick(await api.clear_logs()); showToast('info', '已清空活动日志'); }, '清空日志失败')}
         />
       </main>

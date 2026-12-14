@@ -162,10 +162,14 @@ export interface TileStats {
   memoryCount: number;
 }
 
+export type TileFetchStatus = 'ok' | 'pending' | 'cooldown' | 'failed' | 'offline';
+
 export interface TileFetchResult {
   dataUrl: string | null;
   fromCache: boolean;
   failed: boolean;
+  status: TileFetchStatus;
+  retryAfterMs: number;
 }
 
 export interface RoadEdge {

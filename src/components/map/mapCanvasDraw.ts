@@ -13,7 +13,8 @@ import type {
   RouteState,
   VirtualCheckpoint,
 } from '../../types';
-import { latLonToWorldPx, TILE_SIZE, toDisplayCoord } from './mapProjection';
+import { latLonToWorldPx, toDisplayCoord } from './mapProjection';
+import type { TileDrawOp } from './tileLoader';
 
 export interface MapDrawParams {
   cw: number;
@@ -37,7 +38,8 @@ export interface MapDrawParams {
   activeTab: NavTab;
   midpointHandles: Array<{ insertIdx: number; pos: LatLon }>;
   wgsToCanvas: (pt: LatLon) => { x: number; y: number };
-  ensureTile: (layer: MapLayerId, z: number, tx: number, ty: number) => HTMLImageElement | null;
+  visibleTiles: Array<{ x: number; y: number; dx: number; dy: number }>;
+  getTileDrawOps: (layer: MapLayerId, z: number, x: number, y: number) => TileDrawOp[];
 }
 
 interface Palette {
@@ -52,32 +54,20 @@ function drawTilesAndGrid(ctx: CanvasRenderingContext2D, p: MapDrawParams, pal: 
   ctx.fillStyle = pal.isDark ? '#080a0f' : '#e8ecf4';
   ctx.fillRect(0, 0, p.cw, p.ch);
 
-  const tileCenter = toDisplayCoord(p.center, p.isGcj);
-  const cPx = latLonToWorldPx(tileCenter.lat, tileCenter.lon, p.zoom);
-  const minTileX = Math.floor((cPx.x - p.cw / 2) / TILE_SIZE);
-  const maxTileX = Math.floor((cPx.x + p.cw / 2) / TILE_SIZE);
-  const minTileY = Math.floor((cPx.y - p.ch / 2) / TILE_SIZE);
-  const maxTileY = Math.floor((cPx.y + p.ch / 2) / TILE_SIZE);
-  const maxIndex = Math.pow(2, p.zoom);
-
   let drewAnyTile = false;
   if (p.mapLayer !== 'offline') {
-    for (let tx = minTileX; tx <= maxTileX; tx++) {
-      for (let ty = minTileY; ty <= maxTileY; ty++) {
-        if (ty < 0 || ty >= maxIndex) continue;
-        const wrappedX = ((tx % maxIndex) + maxIndex) % maxIndex;
-        const dx = tx * TILE_SIZE - (cPx.x - p.cw / 2);
-        const dy = ty * TILE_SIZE - (cPx.y - p.ch / 2);
-        const img = p.ensureTile(p.mapLayer, p.zoom, wrappedX, ty);
-        if (img) {
-          ctx.drawImage(img, dx, dy, TILE_SIZE, TILE_SIZE);
-          drewAnyTile = true;
-        }
+    ctx.imageSmoothingEnabled = true;
+    for (const t of p.visibleTiles) {
+      for (const op of p.getTileDrawOps(p.mapLayer, p.zoom, t.x, t.y)) {
+        ctx.drawImage(op.img, op.sx, op.sy, op.sw, op.sh, t.dx + op.dx, t.dy + op.dy, op.dw, op.dh);
+        drewAnyTile = true;
       }
     }
   }
 
   if (!drewAnyTile || p.mapLayer === 'offline') {
+    const tileCenter = toDisplayCoord(p.center, p.isGcj);
+    const cPx = latLonToWorldPx(tileCenter.lat, tileCenter.lon, p.zoom);
     ctx.strokeStyle = pal.isDark ? 'rgba(255,255,255,0.045)' : 'rgba(15,23,42,0.06)';
     ctx.lineWidth = 1;
     const step = 36;

@@ -25,6 +25,27 @@ pub const DEFAULT_MAX_MEM_ENTRIES: usize = 288;
 /// Negative-cache cooldown in seconds after a failed tile download.
 pub const NEGATIVE_COOLDOWN_SECS: f64 = 30.0;
 
+/// 单次瓦片获取的结果。前端靠它决定「马上重查」「按时间重试」还是「显示」。
+#[derive(Debug, Clone, PartialEq)]
+pub enum TileFetchOutcome {
+    /// PNG 字节；from_cache=true 表示来自内存/磁盘缓存。
+    Ready { png: Vec<u8>, from_cache: bool },
+    /// 同一瓦片正在被别的请求下载，稍后（约 300ms）再查即可。
+    Pending,
+    /// 处于失败冷却期，retry_after_ms 后再试。
+    Cooldown { retry_after_ms: u64 },
+    /// 本次下载失败（已进入冷却）。
+    Failed { retry_after_ms: u64, error: String },
+    /// "offline" 图层或不支持的图层，不需要瓦片。
+    Unsupported,
+}
+
+enum Claim {
+    Claimed,
+    Inflight,
+    Cooldown(Duration),
+}
+
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 static SHARED_TILE_CACHE: OnceLock<TileCache> = OnceLock::new();
 
@@ -214,14 +235,19 @@ impl TileCache {
         Ok(())
     }
 
-    /// Fetch tile PNG bytes (memory LRU -> disk cache -> HTTP download + filter/composite -> atomic disk write).
-    pub fn fetch_tile_png(&self, layer: &str, z: u32, x: u32, y: u32) -> Option<Vec<u8>> {
-        let norm = normalize_layer(layer)?;
+    /// Fetch tile PNG bytes with full outcome status for frontend retry/backoff scheduling.
+    pub fn fetch_tile_outcome(&self, layer: &str, z: u32, x: u32, y: u32) -> TileFetchOutcome {
+        let Some(norm) = normalize_layer(layer) else {
+            return TileFetchOutcome::Unsupported;
+        };
         if norm == "offline" {
-            return None;
+            return TileFetchOutcome::Unsupported;
         }
-        if let Some(cached) = self.get_cached_png(norm, z, x, y) {
-            return Some(cached);
+        if let Some(png) = self.get_cached_png(norm, z, x, y) {
+            return TileFetchOutcome::Ready {
+                png,
+                from_cache: true,
+            };
         }
         let key = TileKey {
             layer: norm.to_string(),
@@ -229,26 +255,53 @@ impl TileCache {
             x,
             y,
         };
-        if !self.try_claim_inflight(&key) {
-            return None;
+        match self.try_claim_inflight(&key) {
+            Claim::Inflight => return TileFetchOutcome::Pending,
+            Claim::Cooldown(rem) => {
+                return TileFetchOutcome::Cooldown {
+                    retry_after_ms: (rem.as_millis() as u64).max(1),
+                };
+            }
+            Claim::Claimed => {}
         }
         let fetched = render::download_and_process(norm, z, x, y);
-        self.finish_inflight(key, fetched)
+        match self.finish_inflight(key, fetched) {
+            Ok(png) => TileFetchOutcome::Ready {
+                png,
+                from_cache: false,
+            },
+            Err(error) => TileFetchOutcome::Failed {
+                retry_after_ms: (NEGATIVE_COOLDOWN_SECS * 1000.0) as u64,
+                error,
+            },
+        }
     }
 
-    fn try_claim_inflight(&self, key: &TileKey) -> bool {
+    /// Fetch tile PNG bytes (memory LRU -> disk cache -> HTTP download + filter/composite -> atomic disk write).
+    pub fn fetch_tile_png(&self, layer: &str, z: u32, x: u32, y: u32) -> Option<Vec<u8>> {
+        match self.fetch_tile_outcome(layer, z, x, y) {
+            TileFetchOutcome::Ready { png, .. } => Some(png),
+            _ => None,
+        }
+    }
+
+    fn try_claim_inflight(&self, key: &TileKey) -> Claim {
         let now = Instant::now();
         let mut guard = self.mem.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.failed_until.get(key).is_some_and(|&until| until > now) {
-            return false;
+        if let Some(&until) = guard.failed_until.get(key) {
+            if until > now {
+                return Claim::Cooldown(until.saturating_duration_since(now));
+            }
+            let _expired = guard.failed_until.remove(key);
         }
         if guard.inflight.contains(key) {
-            return false;
+            return Claim::Inflight;
         }
-        guard.inflight.insert(key.clone())
+        let _inserted = guard.inflight.insert(key.clone());
+        Claim::Claimed
     }
 
-    fn finish_inflight(&self, key: TileKey, fetched: Result<Vec<u8>, String>) -> Option<Vec<u8>> {
+    fn finish_inflight(&self, key: TileKey, fetched: Result<Vec<u8>, String>) -> Result<Vec<u8>, String> {
         match fetched {
             Ok(png_bytes) => {
                 let _saved = self.save_to_disk(&key, &png_bytes);
@@ -257,18 +310,52 @@ impl TileCache {
                 let _r2 = guard.failed_until.remove(&key);
                 guard.net_ok += 1;
                 guard.insert(key, png_bytes.clone(), self.max_entries);
-                Some(png_bytes)
+                Ok(png_bytes)
             }
             Err(err_msg) => {
                 let mut guard = self.mem.lock().unwrap_or_else(|e| e.into_inner());
                 let _r1 = guard.inflight.remove(&key);
                 guard.failed += 1;
-                guard.last_error = err_msg;
+                guard.last_error = err_msg.clone();
                 let until = Instant::now() + Duration::from_secs_f64(NEGATIVE_COOLDOWN_SECS);
                 let _prev = guard.failed_until.insert(key, until);
-                None
+                Err(err_msg)
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert_failed_until_for_test(
+        &self,
+        layer: &str,
+        z: u32,
+        x: u32,
+        y: u32,
+        duration: Duration,
+    ) {
+        let norm = normalize_layer(layer).unwrap_or(layer);
+        let mut guard = self.mem.lock().unwrap_or_else(|e| e.into_inner());
+        let _prev = guard.failed_until.insert(
+            TileKey {
+                layer: norm.to_string(),
+                z,
+                x,
+                y,
+            },
+            Instant::now() + duration,
+        );
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert_inflight_for_test(&self, layer: &str, z: u32, x: u32, y: u32) {
+        let norm = normalize_layer(layer).unwrap_or(layer);
+        let mut guard = self.mem.lock().unwrap_or_else(|e| e.into_inner());
+        let _inserted = guard.inflight.insert(TileKey {
+            layer: norm.to_string(),
+            z,
+            x,
+            y,
+        });
     }
 
     /// Fetch tile and encode as `data:image/png;base64,...` ready for HTML5 Canvas `Image.src`.

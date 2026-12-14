@@ -288,6 +288,8 @@ pub struct TileFetchResultDto {
     pub data_url: Option<String>,
     pub from_cache: bool,
     pub failed: bool,
+    pub status: String,
+    pub retry_after_ms: u64,
 }
 
 /// Road network edge DTO for map overlay.

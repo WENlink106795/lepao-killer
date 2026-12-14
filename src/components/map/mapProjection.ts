@@ -140,3 +140,38 @@ export function computeViewportBbox(
     lonMax: Math.max(tl.lon, br.lon),
   };
 }
+
+/** 计算当前视野需要的瓦片列表（与 drawTilesAndGrid 的范围计算完全一致），供 TileLoader.setViewport 使用。 */
+export function visibleTileRange(
+  center: LatLon,
+  zoom: number,
+  cw: number,
+  ch: number,
+  isGcj: boolean
+): {
+  tiles: Array<{ x: number; y: number; dx: number; dy: number }>;
+  centerTile: { x: number; y: number };
+} {
+  const tileCenter = toDisplayCoord(center, isGcj);
+  const cPx = latLonToWorldPx(tileCenter.lat, tileCenter.lon, zoom);
+  const minTileX = Math.floor((cPx.x - cw / 2) / TILE_SIZE);
+  const maxTileX = Math.floor((cPx.x + cw / 2) / TILE_SIZE);
+  const minTileY = Math.floor((cPx.y - ch / 2) / TILE_SIZE);
+  const maxTileY = Math.floor((cPx.y + ch / 2) / TILE_SIZE);
+  const maxIndex = Math.pow(2, zoom);
+
+  const tiles: Array<{ x: number; y: number; dx: number; dy: number }> = [];
+  for (let tx = minTileX; tx <= maxTileX; tx++) {
+    for (let ty = minTileY; ty <= maxTileY; ty++) {
+      if (ty < 0 || ty >= maxIndex) continue;
+      const wrappedX = ((tx % maxIndex) + maxIndex) % maxIndex;
+      const dx = tx * TILE_SIZE - (cPx.x - cw / 2);
+      const dy = ty * TILE_SIZE - (cPx.y - ch / 2);
+      tiles.push({ x: wrappedX, y: ty, dx, dy });
+    }
+  }
+  return {
+    tiles,
+    centerTile: { x: cPx.x / TILE_SIZE, y: cPx.y / TILE_SIZE },
+  };
+}

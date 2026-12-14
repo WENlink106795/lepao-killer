@@ -22,7 +22,7 @@ use crate::road_snap::{
 };
 use crate::routes::RouteMode;
 use crate::storage::search_place_with_context as storage_search_place_with_context;
-use crate::tiles::{normalize_layer, shared_tile_cache};
+use crate::tiles::{shared_tile_cache, TileFetchOutcome};
 use std::path::Path;
 use std::sync::Arc;
 use tauri::State;
@@ -526,41 +526,47 @@ pub async fn fetch_map_tile(
     y: u32,
 ) -> Result<TileFetchResultDto, String> {
     tokio::task::spawn_blocking(move || {
-        let Some(norm) = normalize_layer(&layer) else {
-            return TileFetchResultDto {
-                data_url: None,
-                from_cache: false,
-                failed: true,
-            };
-        };
-        if norm == "offline" {
-            return TileFetchResultDto {
-                data_url: None,
-                from_cache: false,
-                failed: false,
-            };
-        }
-        let cache = shared_tile_cache();
-        if let Some(png) = cache.get_cached_png(norm, z, x, y) {
-            return TileFetchResultDto {
+        match shared_tile_cache().fetch_tile_outcome(&layer, z, x, y) {
+            TileFetchOutcome::Ready { png, from_cache } => TileFetchResultDto {
                 data_url: Some(format!(
                     "data:image/png;base64,{}",
                     BASE64_STANDARD.encode(png)
                 )),
-                from_cache: true,
+                from_cache,
                 failed: false,
-            };
-        }
-        match cache.fetch_tile_data_url(norm, z, x, y) {
-            Some(url) => TileFetchResultDto {
-                data_url: Some(url),
+                status: "ok".to_string(),
+                retry_after_ms: 0,
+            },
+            TileFetchOutcome::Pending => TileFetchResultDto {
+                data_url: None,
                 from_cache: false,
                 failed: false,
+                status: "pending".to_string(),
+                retry_after_ms: 300,
             },
-            None => TileFetchResultDto {
+            TileFetchOutcome::Cooldown { retry_after_ms } => TileFetchResultDto {
                 data_url: None,
                 from_cache: false,
                 failed: true,
+                status: "cooldown".to_string(),
+                retry_after_ms,
+            },
+            TileFetchOutcome::Failed {
+                retry_after_ms,
+                error: _,
+            } => TileFetchResultDto {
+                data_url: None,
+                from_cache: false,
+                failed: true,
+                status: "failed".to_string(),
+                retry_after_ms,
+            },
+            TileFetchOutcome::Unsupported => TileFetchResultDto {
+                data_url: None,
+                from_cache: false,
+                failed: false,
+                status: "offline".to_string(),
+                retry_after_ms: 0,
             },
         }
     })

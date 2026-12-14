@@ -186,7 +186,7 @@ const MOCK_HANDLERS: Record<string, MockHandler> = {
   route_export_dialog: (m) => { appendMockLog(m, 'info', '浏览器预览模式跳过导出弹窗'); return null; },
   read_mumu_gps: (m) => structuredClone(m.state.tick.currentPos),
   locate_user_gps: handleLocateUserGps,
-  fetch_map_tile: () => ({ dataUrl: null, fromCache: false, failed: false }),
+  fetch_map_tile: () => ({ dataUrl: null, fromCache: false, failed: false, status: 'offline', retryAfterMs: 0 }),
   retry_failed_tiles: (m) => { m.state.tick.tileStats.failedCount = 0; return 0; },
   clear_tile_cache: (m) => {
     m.state.tick.tileStats = { cachedCount: 0, failedCount: 0, loadingCount: 0, memoryCount: 0 };
