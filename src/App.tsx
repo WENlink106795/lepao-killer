@@ -644,6 +644,8 @@ export default function App() {
           onRunPreflight={actions.handleRunPreflight}
           onProvisionMumu12={() => actions.handleProvision('mumu12')}
           onProvisionLepao431={() => actions.handleProvision('lepao')}
+          onProvisionWechat={() => actions.handleProvision('wechat')}
+          onProvisionQq={() => actions.handleProvision('qq')}
           onApplyAntiUpdate={() => {
             setBusyAction('anti');
             void api.apply_anti_update()

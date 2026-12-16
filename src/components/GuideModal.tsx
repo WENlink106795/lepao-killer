@@ -136,11 +136,11 @@ export function GuideModal({
                 <div className="guide-step-desc">
                   {multiApp ? (
                     <>
-                      在顶栏选择你的校园跑软件（内置 8 款 + 支持自定义包名），切到 <b>Ctrl+3</b> 页可点 <b>「一键配 MuMu12」</b>（自动下载官方 64 位 Android 12 离线包并请求管理员静默安装）、<b>「一键伪装加固」</b>，若跑步道乐跑还可直接点<b>「联网下载并安装步道乐跑 v4.3.1」</b>防闪退。
+                      在顶栏选择你的校园跑软件（内置 8 款 + 支持自定义包名），切到 <b>Ctrl+3</b> 页可点 <b>「一键配 MuMu12」</b>（自动从网易官网下载最新版 MuMu 安装器并配置 Android 12 + DirectX 渲染兼容微信）、<b>「一键伪装加固」</b>，也可一键从官网安装最新版 64 位微信 / QQ 或 <b>步道乐跑 v4.3.1</b>。
                     </>
                   ) : (
                     <>
-                      电脑没装模拟器也无需到处找安装包：切到 <b>设备与配置 (Ctrl+3)</b> 页，点 <b>「一键配 MuMu12」</b> 会自动联网下载官方 64 位 Android 12 完整离线包并弹出管理员授权静默安装；再点 <b>「下载装乐跑 4.3.1」</b> 自动多源下载并校验 SHA-256 安装防闪退锁定版。
+                      电脑没装模拟器也无需到处找安装包：切到 <b>设备与配置 (Ctrl+3)</b> 页，点 <b>「一键配 MuMu12」</b> 会自动从网易官网拉取最新版 MuMu 安装引导器并配置 Android 12 + DirectX 渲染（兼容微信）；再按需点击 <b>「下载装乐跑 4.3.1」</b> 或 <b>「装最新版微信 / QQ (64位)」</b> 即可一键装入模拟器。
                     </>
                   )}
                 </div>
@@ -230,7 +230,7 @@ export function GuideModal({
               <div>
                 <div className="guide-step-title">为什么点击「一键配 MuMu12」会弹出 Windows 授权框？</div>
                 <div className="guide-step-desc">
-                  网易 MuMu 模拟器安装程序必须具备 Windows 管理员权限（UAC）才能写入虚拟网卡与显卡加速驱动。请在弹出的系统框点击<b>「是」</b>，安装完成后程序会自动关闭 ROOT、设置 1080×1920 竖屏并连上 ADB。
+                  网易 MuMu 模拟器安装程序必须具备 Windows 管理员权限（UAC）才能写入虚拟网卡与显卡加速驱动。请在弹出的系统框点击<b>「是」</b>并在安装界面点击<b>「快速安装」</b>，安装完成后程序会自动配置 Android 12、切换为 <b>DirectX 渲染模式</b>（兼容微信）、关闭 ROOT、设置 1080×1920 竖屏并连上 ADB。
                 </div>
               </div>
             </div>
@@ -321,7 +321,7 @@ export type ContextualPromptKind =
   | { kind: 'offline-cruise'; restart: boolean }
   | {
       kind: 'provision';
-      target: 'mumu12' | 'lepao';
+      target: 'mumu12' | 'lepao' | 'wechat' | 'qq';
       status: 'running' | 'ok' | 'error';
       summary?: string;
     };
@@ -454,8 +454,16 @@ export function ContextualPromptModal({
   }
 
   // Provisioning progress & operational guidance modal
-  const isMumu = prompt.target === 'mumu12';
+  const target = prompt.target;
   const recentLogs = logs.slice(-10);
+  const modalTitle =
+    target === 'mumu12'
+      ? '一键自动下载并配置最新版 MuMu (Android 12 · DirectX)'
+      : target === 'lepao'
+        ? '自动联网下载并安装步道乐跑 v4.3.1 (防闪退锁版)'
+        : target === 'wechat'
+          ? '从微信官网下载并安装最新版微信 (64位)'
+          : '从 QQ 官网下载并安装最新版 QQ (64位)';
 
   return (
     <div className="modal-overlay" onClick={prompt.status === 'running' ? undefined : onClose}>
@@ -469,11 +477,7 @@ export function ContextualPromptModal({
             ) : (
               <AlertTriangle size={17} style={{ color: 'var(--warning)' }} />
             )}
-            <span className="modal-title">
-              {isMumu
-                ? '一键自动下载并配置 MuMu12 (Android 12)'
-                : '自动联网下载并安装步道乐跑 v4.3.1 (防闪退锁版)'}
-            </span>
+            <span className="modal-title">{modalTitle}</span>
           </div>
           <button type="button" className="icon-btn" onClick={onClose}>
             <X size={14} />
@@ -483,13 +487,21 @@ export function ContextualPromptModal({
         <div className="callout is-accent">
           <Download size={14} style={{ flexShrink: 0, marginTop: 2 }} />
           <div>
-            {isMumu ? (
+            {target === 'mumu12' ? (
               <>
-                <b>操作须知</b>：若本机未安装 MuMu 模拟器，程序将自动从网易官方拉取 <b>64 位 Android 12 离线完整安装包</b>；下载完成后会弹出 <b>Windows 用户账户控制 (UAC) 授权框</b>，请务必点击<b>「是」</b>，随后程序会自动静默配置 1080×1920 竖屏与非 Root 环境。
+                <b>操作须知</b>：若本机未安装 MuMu 模拟器，程序将自动从网易官网拉取<b>最新版 MuMu 官方安装引导器</b>；下载完成后会弹出 <b>Windows 用户账户控制 (UAC) 授权框</b>，请点击<b>「是」</b>并在安装界面点击<b>「快速安装」</b>，程序随后自动配置 Android 12、<b>DirectX 渲染模式（兼容微信）</b>、1080×1920 竖屏与非 Root 环境。
+              </>
+            ) : target === 'lepao' ? (
+              <>
+                <b>操作须知</b>：程序正自动从国内高速镜像 / 系统代理拉取官方历史稳定版 <b>budao-lepao-4.3.1.apk (175.3 MB)</b>，全程强制核验 <b>SHA-256 签名完整性</b>。若模拟器已开机将自动降级/装入并锁定防自动更新；若未开机也会先行校验缓存在本地。
+              </>
+            ) : target === 'wechat' ? (
+              <>
+                <b>操作须知</b>：程序正从微信官网（<b>weixin.qq.com</b>）实时解析并下载最新版 <b>64 位 (arm64) Android 安装包</b>，校验完整性后通过 ADB 自动装入当前 MuMu 模拟器。若微信此前黑屏/闪退，请确认已用「一键配 MuMu12」切换至 <b>DirectX 渲染模式</b>。
               </>
             ) : (
               <>
-                <b>操作须知</b>：程序正自动从国内高速镜像 / 系统代理拉取官方历史稳定版 <b>budao-lepao-4.3.1.apk (175.3 MB)</b>，全程强制核验 <b>SHA-256 签名完整性</b>。若模拟器已开机将自动降级/装入并锁定防自动更新；若未开机也会先行校验缓存在本地。
+                <b>操作须知</b>：程序正从 QQ 官网（<b>im.qq.com</b>）实时解析并下载最新版 <b>64 位 (arm64) Android 安装包</b>，校验完整性后通过 ADB 自动装入当前 MuMu 模拟器；若模拟器未开机也会先行缓存到本地。
               </>
             )}
           </div>

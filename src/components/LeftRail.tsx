@@ -150,7 +150,7 @@ export const LeftRail = memo(function LeftRail(props: LeftRailProps) {
           <span>摇杆巡航</span>
           <span className="nav-shortcut">Ctrl+2</span>
         </button>
-        <button type="button" className={`nav-item ${activeTab === 'system' ? 'is-active' : ''}`} onClick={() => onChangeTab('system')} data-tip-title="设备与全自动部署" data-tip="执行 MuMu12 环境 7 项自检、一键联网下载静默安装 MuMu12、一键联网下载步道乐跑 v4.3.1 与校区文件导入导出。" data-tip-kbd="Ctrl+3">
+        <button type="button" className={`nav-item ${activeTab === 'system' ? 'is-active' : ''}`} onClick={() => onChangeTab('system')} data-tip-title="设备与全自动部署" data-tip="执行 MuMu12 环境 7 项自检、一键下载最新版 MuMu 并配置 Android 12 (DirectX 渲染)、一键安装步道乐跑 v4.3.1 与官方 64 位微信/QQ。" data-tip-kbd="Ctrl+3">
           <span className="nav-icon"><Settings2 size={15} /></span>
           <span>设备与配置</span>
           <span className="nav-shortcut">Ctrl+3</span>

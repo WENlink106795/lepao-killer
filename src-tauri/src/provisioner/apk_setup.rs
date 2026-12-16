@@ -323,11 +323,17 @@ pub fn apply_anti_auto_update(adb: &Path, serial: &str) -> Result<AntiUpdateStat
     Ok(status)
 }
 
-/// Pushes and installs `apk_path` via `adb install -r -d`, copying to an ASCII temp path if needed.
-fn run_adb_install_apk(adb: &Path, serial: &str, apk_path: &Path) -> Result<(), String> {
+/// Pushes and installs `apk_path` via `adb install -r` (plus `-d` when `allow_downgrade` is true),
+/// copying to an ASCII temp path when the source path contains non-ASCII characters.
+pub(crate) fn run_adb_install_apk(
+    adb: &Path,
+    serial: &str,
+    apk_path: &Path,
+    allow_downgrade: bool,
+) -> Result<(), String> {
     let raw_str = apk_path.to_string_lossy();
     let (install_src, temp_copy) = if !raw_str.is_ascii() {
-        let tmp = std::env::temp_dir().join("budao-lepao-4.3.1-install.apk");
+        let tmp = std::env::temp_dir().join(format!("lepao-adb-install-{}.apk", std::process::id()));
         let cp_res = std::fs::copy(apk_path, &tmp).map_err(|e| format!("复制 APK 到临时路径失败: {e}"));
         cp_res?;
         (tmp.clone(), Some(tmp))
@@ -335,10 +341,11 @@ fn run_adb_install_apk(adb: &Path, serial: &str, apk_path: &Path) -> Result<(), 
         (apk_path.to_path_buf(), None)
     };
 
-    let install_res = hidden_command(adb)
-        .args(["-s", serial, "install", "-r", "-d"])
-        .arg(&install_src)
-        .output();
+    let mut args = vec!["-s", serial, "install", "-r"];
+    if allow_downgrade {
+        args.push("-d");
+    }
+    let install_res = hidden_command(adb).args(&args).arg(&install_src).output();
 
     if let Some(tmp) = temp_copy {
         let _rm_tmp = std::fs::remove_file(tmp);
@@ -386,7 +393,7 @@ pub fn install_lepao_apk(
                 .output();
         }
         log_cb("正在通过 ADB 向 MuMu12 (Android 12) 推送安装步道乐跑 v4.3.1（约需 10~25 秒）…");
-        run_adb_install_apk(adb, serial, apk_path)?;
+        run_adb_install_apk(adb, serial, apk_path, true)?;
         let new_ver = adb_version_code(adb, serial);
         if new_ver != Some(EXPECTED_APK_VERSION_CODE) {
             return Err(format!("安装后 versionCode={new_ver:?}，预期为 {EXPECTED_APK_VERSION_CODE}"));

@@ -308,11 +308,23 @@ export function useWorkbenchActions({
   }, [applyRoute, requestFocus, runIpc, setStartConfirmed, showToast]);
 
   const handleProvision = useCallback(
-    (target: 'mumu12' | 'lepao') => {
+    (target: 'mumu12' | 'lepao' | 'wechat' | 'qq') => {
       setBusyAction(target);
       setContextPrompt({ kind: 'provision', target, status: 'running' });
-      const call = target === 'mumu12' ? api.provision_mumu12 : api.provision_lepao431;
-      const fallback = target === 'mumu12' ? '配置 MuMu12 异常' : '下载/安装步道乐跑 v4.3.1 异常';
+      const call =
+        target === 'mumu12'
+          ? api.provision_mumu12
+          : target === 'lepao'
+            ? api.provision_lepao431
+            : () => api.provision_social_app(target);
+      const fallback =
+        target === 'mumu12'
+          ? '配置 MuMu12 异常'
+          : target === 'lepao'
+            ? '下载/安装步道乐跑 v4.3.1 异常'
+            : target === 'wechat'
+              ? '下载/安装微信 (64位) 异常'
+              : '下载/安装 QQ (64位) 异常';
       void call()
         .then(async (res) => {
           setContextPrompt((prev) =>

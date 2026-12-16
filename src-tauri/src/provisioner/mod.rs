@@ -1,8 +1,12 @@
-//! Android 12 mock-location helper, UAC-elevated MuMu12 full offline installer, & multi-source SHA-256 verified APK downloader.
+//! Android 12 mock-location helper, UAC-elevated latest MuMu installer, SHA-256 verified Lepao APK, & official 64-bit WeChat/QQ APK installer.
 //!
 //! ## Provisioning & Verification Invariants
-//! - **Full Offline NSIS Installer**: Direct-resolves the ~1.2GB offline Android 12 package
-//!   (supports `/S` silent install; the 5MB online bootstrapper hangs indefinitely under `/S`).
+//! - **Official Latest MuMu Channel**: Defaults to NetEase's official `DEFAULT_MUMU_DL_API`
+//!   (`gw-win`) bootstrapper so users always install the latest MuMu release (V6.x+) instead of
+//!   the frozen legacy V4.1.4 offline package; explicit `LEPAO_MUMU_URL` overrides still support
+//!   `/S` silent install when the package is `>= 80 MB`.
+//! - **DirectX Renderer (`renderer_mode=dx`)**: Android 12 provisioning explicitly forces DirectX
+//!   mode to avoid WeChat black-screen / crash incompatibilities under Vulkan.
 //! - **Win32 UAC Elevation**: Launches `requireAdministrator` installers via
 //!   `ShellExecuteExW("runas")` and waits for exit code (plain `Command::spawn` fails with
 //!   Win32 `Error 740`).
@@ -14,6 +18,7 @@
 mod apk_setup;
 mod http_download;
 mod mumu_setup;
+pub mod social_apps;
 mod uac;
 pub mod update_check;
 
@@ -34,6 +39,10 @@ pub use apk_setup::{
 };
 pub use http_download::extract_offline_mumu_exe_url;
 pub use mumu_setup::{download_mumu_installer, install_and_configure_mumu};
+pub use social_apps::{
+    ensure_social_app_apk, install_social_app_apk, parse_qq_x64_apk_from_json,
+    parse_wechat_arm64_apk_from_html, ResolvedSocialApk, SocialAppKind,
+};
 pub use update_check::{check_update, download_update};
 
 /// Target Android major version required for MuMu12 provisioning.
@@ -50,10 +59,13 @@ pub const EXPECTED_APK_FILENAME: &str = "budao-lepao-4.3.1.apk";
 pub const EXPECTED_APK_SHA256: &str =
     "48f0b9a90e3844db2fec8e11ec7d7ee836fa5338d12917e7c85023c259a68c5b";
 
-/// NetEase official 64-bit full offline Android 12 NSIS installer landing page (supports `/S` silent install).
+/// Legacy NetEase 64-bit offline installer page (frozen at V4.1.4; kept only for parser compatibility).
 pub const OFFLINE_MUMU_PAGE_URL: &str = "https://adl.netease.com/d/g/a11/c/offline_installer_64";
-/// NetEase official online bootstrap downloader API (fallback when offline landing page is unavailable).
+/// NetEase official latest Windows MuMu installer download API (`gw-win`, used by `mumu.163.com`).
 pub const DEFAULT_MUMU_DL_API: &str = "https://mumu.nie.netease.com/api/dl/win?channel=gw-win";
+/// NetEase official Windows MuMu release version metadata endpoint.
+pub const MUMU_VERSION_INFO_API: &str =
+    "https://api.mumu.nie.netease.com/api/website/download_version_info?usage=0";
 
 /// Immutable SHA-256-verified upstream APK release asset URLs (`versionCode=231`, `v4.3.1`).
 pub const LEPAO_APK_ORIGIN_URLS: &[&str] = &[
@@ -86,7 +98,9 @@ pub const KNOWN_APP_STORE_PACKAGES: &[&str] = &[
 ];
 
 /// Standard MuMu12 Android 12 settings applied during provisioning.
+/// Uses DirectX (`renderer_mode=dx`) instead of Vulkan for better compatibility with WeChat/QQ.
 pub const MUMU_ANDROID12_SETTINGS: &[(&str, &str)] = &[
+    ("renderer_mode", "dx"),
     ("root_permission", "false"),
     ("window_auto_rotate", "false"),
     ("resolution_mode", "phone.3"),

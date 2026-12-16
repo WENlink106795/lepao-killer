@@ -149,6 +149,8 @@ interface RightRailProps {
   onRunPreflight: () => void;
   onProvisionMumu12: () => void;
   onProvisionLepao431: () => void;
+  onProvisionWechat: () => void;
+  onProvisionQq: () => void;
   onApplyAntiUpdate: () => void;
   onSaveAmapKey: (key: string) => void;
   onReadMumuGps: () => void;
@@ -371,6 +373,8 @@ export function RightRail(props: RightRailProps) {
           onRunPreflight={props.onRunPreflight}
           onProvisionMumu12={props.onProvisionMumu12}
           onProvisionLepao431={props.onProvisionLepao431}
+          onProvisionWechat={props.onProvisionWechat}
+          onProvisionQq={props.onProvisionQq}
           onApplyAntiUpdate={props.onApplyAntiUpdate}
           onOpenGuide={props.onOpenGuide}
           onToggleHideCursorOnTip={props.onToggleHideCursorOnTip}

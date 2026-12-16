@@ -1,17 +1,17 @@
 //! MuMu12 installer downloading, UAC installation, and Android 12 instance provisioning.
 //!
-//! Prefers NetEase's ~1.2GB full offline Android 12 NSIS installer (which supports `/S` silent
-//! installation); falls back to interactive UAC launch of the online bootstrapper if needed.
+//! Defaults to NetEase's official latest online installer API (`DEFAULT_MUMU_DL_API`, always
+//! pulling the newest MuMu 6.x release) and launches it with UAC elevation. Explicit custom URLs
+//! (`LEPAO_MUMU_URL` or `custom_url`) still support `/S` silent installation when `>= 80 MB`.
 
 use super::http_download::{
-    installer_filename_from_url, resolve_official_offline_mumu_url, stream_download_verified,
+    fetch_latest_mumu_version_label, installer_filename_from_url, stream_download_verified,
     DownloadVerifySpec,
 };
 use super::uac::run_installer_with_uac;
 use super::{
-    cache_root, decode_output, file_has_magic, ProvisionResult, DEFAULT_MUMU_DL_API,
-    MUMU_ANDROID12_SETTINGS, OFFLINE_INSTALLER_MIN_BYTES, ONLINE_BOOTSTRAP_MIN_BYTES,
-    REQUIRED_ANDROID_VERSION,
+    cache_root, decode_output, ProvisionResult, DEFAULT_MUMU_DL_API, MUMU_ANDROID12_SETTINGS,
+    OFFLINE_INSTALLER_MIN_BYTES, ONLINE_BOOTSTRAP_MIN_BYTES, REQUIRED_ANDROID_VERSION,
 };
 use crate::mumu::{
     discover_mumu, hidden_command, parse_mumu_instances_json, select_preferred_instance,
@@ -22,72 +22,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// Searches `target_dir` for a previously cached MuMu12 offline `.exe` installer.
-fn find_cached_offline_installer(target_dir: &Path) -> Option<PathBuf> {
-    if !target_dir.is_dir() {
-        return None;
-    }
-    let entries = std::fs::read_dir(target_dir).ok()?;
-    let mut cached: Vec<PathBuf> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.extension()
-                .and_then(|x| x.to_str())
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
-                && file_has_magic(p, b"MZ", OFFLINE_INSTALLER_MIN_BYTES)
-        })
-        .collect();
-    cached.sort();
-    cached.pop()
-}
-
-/// Attempts to resolve and download the NetEase official MuMu12 offline full installer.
-fn try_download_official_offline(
-    target_dir: &Path,
-    log_cb: &(dyn Fn(&str) + Sync),
-) -> Option<PathBuf> {
-    let offline_url = match resolve_official_offline_mumu_url() {
-        Ok(u) => u,
-        Err(e) => {
-            log_cb(&format!("离线完整包直链解析失败（{e}），自动切换官方在线引导器通道…"));
-            return None;
-        }
-    };
-
-    let fname = installer_filename_from_url(&offline_url);
-    let dest = target_dir.join(&fname);
-    if file_has_magic(&dest, b"MZ", OFFLINE_INSTALLER_MIN_BYTES) {
-        log_cb(&format!("复用已缓存的 MuMu12 离线完整包：{}", dest.display()));
-        return Some(dest);
-    }
-
-    log_cb(&format!(
-        "已解析网易官方 MuMu12 (Android 12) 64位离线完整包直链，开始高速下载：{fname}"
-    ));
-    let spec = DownloadVerifySpec {
-        url: &offline_url,
-        dest: &dest,
-        prefer_direct: true,
-        timeout_secs: 1200,
-        expected_magic: b"MZ",
-        min_bytes: OFFLINE_INSTALLER_MIN_BYTES,
-        expected_sha256: None,
-        label: " MuMu12 离线完整包",
-    };
-    match stream_download_verified(&spec, log_cb) {
-        Ok((saved, len)) => {
-            log_cb(&format!("MuMu12 离线完整包下载完成（{:.1} MB）", len as f64 / 1_048_576.0));
-            Some(saved)
-        }
-        Err(e) => {
-            log_cb(&format!("离线完整包下载未完成（{e}），正在自动切换官方在线引导器备用通道…"));
-            None
-        }
-    }
-}
-
-/// Downloads the MuMu12 installer (cached offline, explicit URL, official offline, or bootstrap fallback).
+/// Downloads the latest official MuMu installer (or an explicit custom URL if supplied).
 pub fn download_mumu_installer(
     dest_dir: Option<&Path>,
     custom_url: Option<&str>,
@@ -104,13 +39,6 @@ pub fn download_mumu_installer(
         .or_else(|| env_url.as_deref().map(str::trim).filter(|s| !s.is_empty()))
         .map(str::to_string);
 
-    if explicit_url.is_none() {
-        if let Some(hit) = find_cached_offline_installer(&target_dir) {
-            log_cb(&format!("复用本地已缓存的 MuMu12 离线完整安装包：{}", hit.display()));
-            return Ok(hit);
-        }
-    }
-
     if let Some(url) = explicit_url {
         let dest = target_dir.join(installer_filename_from_url(&url));
         log_cb(&format!("正在从指定地址下载 MuMu 安装器：{url}"));
@@ -125,28 +53,37 @@ pub fn download_mumu_installer(
             label: " MuMu 安装器",
         };
         let (saved, len) = stream_download_verified(&spec, log_cb)?;
-        log_cb(&format!("MuMu 安装器下载完成（{:.1} MB）：{}", len as f64 / 1_048_576.0, saved.display()));
+        log_cb(&format!(
+            "MuMu 安装器下载完成（{:.1} MB）：{}",
+            len as f64 / 1_048_576.0,
+            saved.display()
+        ));
         return Ok(saved);
     }
 
-    if let Some(saved) = try_download_official_offline(&target_dir, log_cb) {
-        return Ok(saved);
+    if let Some(latest_ver) = fetch_latest_mumu_version_label() {
+        log_cb(&format!("检测到网易 MuMu 官网最新正式版：{latest_ver}"));
     }
 
-    let fallback_dest = target_dir.join("MuMuPlayer-Online-Bootstrap.exe");
-    log_cb(&format!("正在下载官方 MuMu 在线安装引导器：{DEFAULT_MUMU_DL_API}"));
+    let latest_dest = target_dir.join("MuMuPlayer-Latest-Installer.exe");
+    log_cb(&format!(
+        "正在从网易官网最新通道下载 MuMu 安装引导器：{DEFAULT_MUMU_DL_API}"
+    ));
     let spec = DownloadVerifySpec {
         url: DEFAULT_MUMU_DL_API,
-        dest: &fallback_dest,
+        dest: &latest_dest,
         prefer_direct: true,
         timeout_secs: 300,
         expected_magic: b"MZ",
         min_bytes: ONLINE_BOOTSTRAP_MIN_BYTES,
         expected_sha256: None,
-        label: " MuMu 在线引导器",
+        label: "最新版 MuMu 官方安装引导器",
     };
     let (saved, len) = stream_download_verified(&spec, log_cb)?;
-    log_cb(&format!("MuMu 在线安装引导器下载完成（{:.1} MB）", len as f64 / 1_048_576.0));
+    log_cb(&format!(
+        "最新版 MuMu 官方安装引导器下载完成（{:.1} MB）",
+        len as f64 / 1_048_576.0
+    ));
     Ok(saved)
 }
 
@@ -269,6 +206,7 @@ fn configure_mumu_android12(
         }
     };
 
+    let was_running = inst.is_android_started || inst.is_process_started;
     let idx = inst.index;
     let idx_str = idx.to_string();
     for (key, val) in MUMU_ANDROID12_SETTINGS {
@@ -277,8 +215,11 @@ fn configure_mumu_android12(
             .output();
     }
     log_cb(&format!(
-        "已对实例 #{idx} 应用 Android 12 规范配置（关闭 ROOT / 关闭自动旋转 / 1080×1920 竖屏）"
+        "已对实例 #{idx} 应用 Android 12 规范配置（DirectX 渲染模式 / 关闭 ROOT / 关闭自动旋转 / 1080×1920 竖屏）"
     ));
+    if was_running {
+        log_cb("提示：该实例当前正在运行，若此前为 Vulkan 渲染模式，重启一次模拟器即可生效 DirectX 模式（兼容微信）。");
+    }
 
     let mut serial = if inst.adb_port > 0 {
         format!("{}:{}", inst.adb_host_ip, inst.adb_port)
@@ -319,7 +260,7 @@ fn install_mumu_via_uac(
             let _ui_code = run_installer_with_uac(&installer, "", Duration::from_secs(900))?;
         }
     } else {
-        log_cb("已拉起官方 MuMu 在线安装引导器：请在弹出的 Windows 授权框点「是」，并在安装窗口点击「快速安装」，本程序正在后台自动等待安装完成…");
+        log_cb("已拉起最新版官方 MuMu 安装引导器：请在弹出的 Windows 授权框点「是」，并在安装窗口点击「快速安装」，本程序正在后台自动等待安装完成并配置 Android 12 (DirectX 模式)…");
         let _ui_code = run_installer_with_uac(&installer, "", Duration::from_secs(900))?;
     }
 

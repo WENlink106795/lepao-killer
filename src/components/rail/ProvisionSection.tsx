@@ -20,6 +20,8 @@ interface ProvisionSectionProps {
   onRunPreflight: () => void;
   onProvisionMumu12: () => void;
   onProvisionLepao431: () => void;
+  onProvisionWechat: () => void;
+  onProvisionQq: () => void;
   onApplyAntiUpdate: () => void;
   onOpenGuide: () => void;
   onToggleHideCursorOnTip: (next: boolean) => void;
@@ -70,7 +72,7 @@ export function ProvisionSection(props: ProvisionSectionProps) {
           <button type="button" className="btn btn-primary btn-sm" disabled={busyAction !== null} onClick={props.onRunPreflight} data-tip-title="MuMu12 环境 7 项安全体检" data-tip="一键核查 Android 12 版本、1080×1920 竖屏比例、乐跑 4.3.1 版本号、非 Root 状态、Mock Location 隐身与传感器状态。">
             环境7项自检
           </button>
-          <button type="button" className="btn btn-secondary btn-sm" disabled={busyAction !== null} onClick={props.onProvisionMumu12} data-tip-title="全自动下载静默安装 & 配置 MuMu12" data-tip="若电脑未装模拟器，自动联网拉取网易官方 64 位 Android 12 离线完整包并申请 Windows UAC 管理员权限静默安装；随后自动关闭 ROOT 并配置竖屏实例。">
+          <button type="button" className="btn btn-secondary btn-sm" disabled={busyAction !== null} onClick={props.onProvisionMumu12} data-tip-title="下载最新版官方 MuMu & 配置 Android 12 (DirectX)" data-tip="若电脑未装模拟器，自动从网易官网拉取最新版 MuMu 官方安装引导器并申请 Windows UAC 管理员权限安装；随后自动配置 Android 12、DirectX 渲染模式（兼容微信）、关闭 ROOT 与 1080×1920 竖屏。">
             {busyAction === 'mumu12' ? '下载部署中…' : '一键配 MuMu12'}
           </button>
           <button type="button" className="btn btn-soft btn-sm" disabled={busyAction !== null} onClick={props.onProvisionLepao431} data-tip-title="一键联网下载并安装步道乐跑 v4.3.1" data-tip="自动从国内直连高速镜像 / 系统代理下载官方 v4.3.1 (versionCode 231) 稳定版，强制校验 SHA-256 防篡改，自动降级/装入模拟器并锁定防更新（避免新版 4.3.3+ 闪退）。">
@@ -78,6 +80,12 @@ export function ProvisionSection(props: ProvisionSectionProps) {
           </button>
           <button type="button" className="btn btn-secondary btn-sm" disabled={busyAction !== null} onClick={props.onApplyAntiUpdate} data-tip-title="锁定应用防自动更新策略" data-tip="通过 ADB 禁用客户端自升级安装权限 (REQUEST_INSTALL_PACKAGES=deny) 与模拟器商店自动更新，防止被静默升级到高风控版本。">
             {busyAction === 'anti' ? '正在锁定…' : '锁定防更新'}
+          </button>
+          <button type="button" className="btn btn-secondary btn-sm" disabled={busyAction !== null} onClick={props.onProvisionWechat} data-tip-title="从微信官网一键下载并安装最新版 64 位微信" data-tip="自动访问微信官网 (weixin.qq.com) 解析最新 64 位 (arm64) Android APK 直链并校验下载，通过 ADB 自动安装到当前 MuMu 模拟器（建议配合 DirectX 渲染模式使用）。">
+            {busyAction === 'wechat' ? '装微信中…' : '装最新版微信 (64位)'}
+          </button>
+          <button type="button" className="btn btn-secondary btn-sm" disabled={busyAction !== null} onClick={props.onProvisionQq} data-tip-title="从 QQ 官网一键下载并安装最新版 64 位 QQ" data-tip="自动访问 QQ 官网 (im.qq.com) 解析最新 64 位 (arm64) Android APK 直链并校验下载，通过 ADB 自动安装到当前 MuMu 模拟器。">
+            {busyAction === 'qq' ? '装 QQ 中…' : '装最新版 QQ (64位)'}
           </button>
         </div>
 

@@ -114,6 +114,7 @@ pub fn run() {
             cmd_mumu::run_preflight_check,
             cmd_mumu::provision_mumu12,
             cmd_mumu::provision_lepao431,
+            cmd_mumu::provision_social_app,
             cmd_mumu::apply_anti_update,
             cmd_places::save_ui_prefs,
             cmd_places::clear_logs,

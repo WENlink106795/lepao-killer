@@ -158,6 +158,48 @@ fn constants_match_locked_spec() {
         DEFAULT_MUMU_DL_API,
         "https://mumu.nie.netease.com/api/dl/win?channel=gw-win"
     );
+    assert!(
+        MUMU_ANDROID12_SETTINGS.contains(&("renderer_mode", "dx")),
+        "Android 12 provisioning must force DirectX mode for WeChat compatibility"
+    );
+}
+
+#[test]
+fn parse_wechat_arm64_apk_selects_highest_version() {
+    let sample = r#"
+    <script>
+      ["https://dldir1v6.qq.com/weixin/android/weixin8034android2340_arm64_1.apk",
+       "https://dldir1v6.qq.com/weixin/android/weixin8042android2460.apk",
+       "https://dldir1v6.qq.com/weixin/android/weixin8081android3240_0x28005131_arm64_1.apk",
+       "https://dldir1v6.qq.com/weixin/android/weixin8034android2340_1.apk"]
+    </script>
+    "#;
+    let (ver, url) = parse_wechat_arm64_apk_from_html(sample).expect("should parse arm64 wechat");
+    assert_eq!(ver, "8.0.81");
+    assert_eq!(
+        url,
+        "https://dldir1v6.qq.com/weixin/android/weixin8081android3240_0x28005131_arm64_1.apk"
+    );
+}
+
+#[test]
+fn parse_qq_x64_apk_reads_official_mobile_config() {
+    let json = r#"{
+      "android": {
+        "version": "9.3.95",
+        "x32Link": "https://downv6.qq.com/qqweb/QQ_1/android_apk/Android_8.8.90.7975_537119543_32.apk",
+        "x64Link": "https://downv6.qq.com/qqweb/QQ_1/android_apk/9.3.95.44050_dcfa2460f92279af.apk"
+      }
+    }"#;
+    let (ver, url) = parse_qq_x64_apk_from_json(json).expect("should parse x64 qq");
+    assert_eq!(ver, "9.3.95");
+    assert_eq!(
+        url,
+        "https://downv6.qq.com/qqweb/QQ_1/android_apk/9.3.95.44050_dcfa2460f92279af.apk"
+    );
+    assert_eq!(SocialAppKind::parse("wechat").unwrap(), SocialAppKind::WeChat);
+    assert_eq!(SocialAppKind::parse("QQ").unwrap(), SocialAppKind::Qq);
+    assert!(SocialAppKind::parse("unknown").is_err());
 }
 
 #[test]

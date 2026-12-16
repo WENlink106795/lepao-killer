@@ -15,7 +15,8 @@ use crate::campus;
 use crate::cli::{run_preflight_check as cli_run_preflight_check, PreflightReport};
 use crate::mumu::{discover_mumu, MumuClient};
 use crate::provisioner::{
-    apply_anti_auto_update, ensure_lepao_apk, install_and_configure_mumu, install_lepao_apk,
+    apply_anti_auto_update, ensure_lepao_apk, ensure_social_app_apk, install_and_configure_mumu,
+    install_lepao_apk, install_social_app_apk, SocialAppKind,
 };
 use std::sync::{Arc, Mutex};
 use tauri::State;
@@ -399,6 +400,92 @@ pub async fn apply_anti_update(state: State<'_, AppState>) -> Result<ProvisionAc
                 title: "锁定防自动更新失败".to_string(),
                 detail: err,
                 logs: Vec::new(),
+            })
+        }
+    }
+}
+
+/// Resolves and downloads the latest official 64-bit WeChat or QQ Android APK and installs it into MuMu12.
+#[tauri::command]
+pub async fn provision_social_app(
+    state: State<'_, AppState>,
+    app: String,
+) -> Result<ProvisionActionResultDto, String> {
+    let kind = SocialAppKind::parse(&app)?;
+    let client_opt = {
+        let core = state.lock().map_err(|_| "内部状态锁异常".to_string())?;
+        core.mumu_status.build_client()
+    };
+
+    let logs_buf = Arc::new(Mutex::new(Vec::<String>::new()));
+    let logs_cb = Arc::clone(&logs_buf);
+    let state_for_log = Arc::clone(&*state);
+
+    let res = tokio::task::spawn_blocking(move || -> Result<(String, bool), String> {
+        let push_live = |msg: &str| {
+            if let Ok(mut g) = logs_cb.lock() {
+                g.push(msg.to_string());
+            }
+            if let Ok(mut core) = state_for_log.lock() {
+                core.push_log("info", msg.to_string());
+            }
+        };
+
+        let (apk, meta, downloaded_online) = ensure_social_app_apk(kind, None, &push_live)?;
+        let mut client = client_opt.unwrap_or_else(MumuClient::discover_default);
+        match (client.adb_path.clone(), client.connect_adb()) {
+            (Some(adb), Ok(live_serial)) if adb.is_file() => {
+                let installed_ver = install_social_app_apk(&adb, &live_serial, kind, &apk, &push_live)?;
+                let ver_show = installed_ver.unwrap_or_else(|| meta.version.clone());
+                Ok((
+                    format!(
+                        "已{}并向模拟器实例 #{} 安装官方最新版 {} v{}",
+                        if downloaded_online { "从官网下载" } else { "校验本地缓存" },
+                        client.vm_index,
+                        kind.display_name(),
+                        ver_show
+                    ),
+                    true,
+                ))
+            }
+            _ => Ok((
+                format!(
+                    "已{}官方最新版 {} v{}（已缓存于 {}）；当前未检测到已启动的 MuMu 模拟器，启动后再点一次即可直接装入。",
+                    if downloaded_online { "从官网下载" } else { "就绪" },
+                    kind.display_name(),
+                    meta.version,
+                    apk.display()
+                ),
+                false,
+            )),
+        }
+    })
+    .await
+    .map_err(|e| format!("下载/安装 {} 任务异常: {e}", kind.display_name()))?;
+
+    let collected = logs_buf.lock().map(|g| g.clone()).unwrap_or_default();
+    let mut core = state.lock().map_err(|_| "内部状态锁异常".to_string())?;
+    match res {
+        Ok((detail, installed_into_vm)) => {
+            core.push_log(if installed_into_vm { "success" } else { "info" }, detail.clone());
+            Ok(ProvisionActionResultDto {
+                ok: true,
+                title: if installed_into_vm {
+                    format!("{} 安装完成", kind.display_name())
+                } else {
+                    format!("{} 官网安装包已就绪", kind.display_name())
+                },
+                detail,
+                logs: collected,
+            })
+        }
+        Err(err) => {
+            core.push_log("error", format!("一键安装 {} 失败：{err}", kind.display_name()));
+            Ok(ProvisionActionResultDto {
+                ok: false,
+                title: format!("{} 安装未完成", kind.display_name()),
+                detail: err,
+                logs: collected,
             })
         }
     }

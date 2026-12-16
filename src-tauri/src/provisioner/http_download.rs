@@ -26,7 +26,7 @@ pub(crate) struct DownloadVerifySpec<'a> {
 
 /// Builds ordered `reqwest::Client` candidates (direct vs system proxy) based on `prefer_direct`.
 pub(crate) fn build_http_clients(prefer_direct: bool, timeout_secs: u64) -> Vec<reqwest::Client> {
-    let ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 LepaoProvisioner/1.2.4";
+    let ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 LepaoProvisioner/1.3.0";
     let direct = reqwest::Client::builder()
         .no_proxy()
         .connect_timeout(Duration::from_secs(12))
@@ -299,35 +299,37 @@ pub(crate) fn stream_download_verified(
     })
 }
 
-/// Queries NetEase's official offline installer page and extracts the signed `.exe` URL.
-pub(crate) fn resolve_official_offline_mumu_url() -> Result<String, String> {
+/// Best-effort query to NetEase's official MuMu version metadata endpoint (e.g. `V6.8.23`).
+pub(crate) fn fetch_latest_mumu_version_label() -> Option<String> {
     run_blocking_http(|| async {
-        let clients = build_http_clients(true, 20);
-        let mut last_err = "无法连接网易 MuMu 官方下载页".to_string();
+        let clients = build_http_clients(true, 8);
         for client in clients {
-            let req_res = client.get(super::OFFLINE_MUMU_PAGE_URL).send().await;
-            let resp = match req_res {
-                Ok(r) if r.status().is_success() => r,
-                Ok(r) => {
-                    last_err = format!("官方离线页返回状态码 {}", r.status());
-                    continue;
-                }
-                Err(e) => {
-                    last_err = format!("请求官方离线页失败: {e}");
-                    continue;
-                }
+            let Ok(resp) = client.get(super::MUMU_VERSION_INFO_API).send().await else {
+                continue;
             };
-            let final_url = resp.url().to_string();
-            if final_url.to_ascii_lowercase().contains(".exe") {
-                return Ok(final_url);
+            if !resp.status().is_success() {
+                continue;
             }
-            if let Ok(html) = resp.text().await {
-                if let Some(exe_url) = extract_offline_mumu_exe_url(&html) {
-                    return Ok(exe_url);
-                }
-                last_err = "未能从官方离线页解析出 .exe 直链".to_string();
+            let Ok(body) = resp.json::<serde_json::Value>().await else {
+                continue;
+            };
+            if let Some(ver) = body
+                .get("data")
+                .and_then(|d| d.as_array())
+                .and_then(|arr| {
+                    arr.iter()
+                        .find(|item| item.get("platform").and_then(|p| p.as_str()) == Some("win"))
+                        .or_else(|| arr.first())
+                })
+                .and_then(|item| item.get("version"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+            {
+                return Ok(format!("V{}", ver.trim_start_matches(['V', 'v'])));
             }
         }
-        Err(last_err)
+        Err("unavailable".to_string())
     })
+    .ok()
 }

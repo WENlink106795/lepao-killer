@@ -184,6 +184,8 @@ export const api = {
   run_preflight_check: (): Promise<PreflightReport> => ipc('run_preflight_check'),
   provision_mumu12: (): Promise<ProvisionActionResult> => ipc('provision_mumu12'),
   provision_lepao431: (): Promise<ProvisionActionResult> => ipc('provision_lepao431'),
+  provision_social_app: (app: 'wechat' | 'qq'): Promise<ProvisionActionResult> =>
+    ipc('provision_social_app', { app }),
   apply_anti_update: (): Promise<ProvisionActionResult> => ipc('apply_anti_update'),
   save_ui_prefs: (args: { prefs: UiPrefs }): Promise<UiPrefs> => ipc('save_ui_prefs', args),
   clear_logs: (): Promise<TickState> => ipc('clear_logs'),

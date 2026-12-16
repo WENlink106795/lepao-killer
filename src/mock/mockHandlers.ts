@@ -523,8 +523,13 @@ const MOCK_HANDLERS: Record<string, MockHandler> = {
   },
   reconnect_mumu: (m) => { appendMockLog(m, 'info', '预览沙盒模式：跳过 MuMu ADB 重连'); return structuredClone(m.state.tick); },
   run_preflight_check: handlePreflightCheck,
-  provision_mumu12: (m) => { appendMockLog(m, 'info', '一键配 MuMu12 仅在 Tauri Windows 桌面端执行'); return { ok: true, title: 'MuMu12 配置预览', detail: '预览模式下已模拟 Android 12 强锁配置', logs: [] }; },
+  provision_mumu12: (m) => { appendMockLog(m, 'info', '一键配 MuMu12 仅在 Tauri Windows 桌面端执行'); return { ok: true, title: 'MuMu12 配置预览', detail: '预览模式下已模拟 Android 12 + DirectX 渲染配置', logs: [] }; },
   provision_lepao431: (m) => { appendMockLog(m, 'info', '装乐跑 4.3.1 仅在 Tauri Windows 桌面端执行'); return { ok: true, title: '乐跑 4.3.1 安装预览', detail: '预览模式下已校验包名 com.lptiyu.tanke 4.3.1', logs: [] }; },
+  provision_social_app: (m, a) => {
+    const appName = a.app === 'qq' ? 'QQ (64位)' : '微信 (64位)';
+    appendMockLog(m, 'info', `官网下载并安装 ${appName} 仅在 Tauri Windows 桌面端执行`);
+    return { ok: true, title: `${appName} 安装预览`, detail: `预览模式下已模拟从官网获取最新版 ${appName}`, logs: [] };
+  },
   apply_anti_update: (m) => { appendMockLog(m, 'success', '已锁定防自动更新规则 (预览)'); return { ok: true, title: '防自动更新已锁定', detail: 'REQUEST_INSTALL_PACKAGES=deny, auto_update_apps=0', logs: [] }; },
   save_ui_prefs: (m, a) => { m.state.uiPrefs = { ...(a.prefs as UiPrefs) }; return structuredClone(m.state.uiPrefs); },
   clear_logs: (m) => { m.state.tick.logs = []; return structuredClone(m.state.tick); },
