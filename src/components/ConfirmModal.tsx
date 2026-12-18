@@ -4,6 +4,7 @@ export interface ConfirmRequest {
   title: string;
   message: string;
   confirmText: string;
+  cancelText?: string;
   danger?: boolean;
   onConfirm: () => void;
 }
@@ -40,7 +41,9 @@ export function ConfirmModal({
         onClick={(e) => e.stopPropagation()}
       >
         <div className="modal-title">{request.title}</div>
-        <div className="modal-desc">{request.message}</div>
+        <div className="modal-desc" style={{ whiteSpace: 'pre-line' }}>
+          {request.message}
+        </div>
         <div className="modal-actions">
           <button
             type="button"
@@ -48,7 +51,7 @@ export function ConfirmModal({
             autoFocus
             onClick={onClose}
           >
-            取消
+            {request.cancelText ?? '取消'}
           </button>
           <button
             type="button"

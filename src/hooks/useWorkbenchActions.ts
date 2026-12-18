@@ -307,7 +307,7 @@ export function useWorkbenchActions({
     }, '加载6点操场失败');
   }, [applyRoute, requestFocus, runIpc, setStartConfirmed, showToast]);
 
-  const handleProvision = useCallback(
+  const executeProvision = useCallback(
     (target: 'mumu12' | 'lepao' | 'wechat' | 'qq') => {
       setBusyAction(target);
       setContextPrompt({ kind: 'provision', target, status: 'running' });
@@ -347,6 +347,28 @@ export function useWorkbenchActions({
         .finally(() => setBusyAction(null));
     },
     [applyTick, setBusyAction, setContextPrompt, showToast]
+  );
+
+  const handleProvision = useCallback(
+    (target: 'mumu12' | 'lepao' | 'wechat' | 'qq') => {
+      if (target === 'wechat') {
+        requestConfirm({
+          title: '⚠️ 腾讯微信模拟器风控提醒',
+          message:
+            '腾讯微信对 Android 模拟器风控极严，在模拟器内直接登录微信账号极易触发异常环境验证或临时限制。\n\n' +
+            '• 强烈推荐（零风控）：先在真机打开校园跑 App 绑定手机号并设置密码，回到模拟器直接用「手机号 + 验证码 / 密码」登录，无需安装或登录微信。\n' +
+            '• 次选方案：若账号已绑定 QQ，可优先使用 QQ 授权登录。\n' +
+            '• 确需微信授权时：登录前先关闭电脑代理且切勿提前传送定位，授权后立即退出模拟器微信，切勿挂着微信跑虚拟定位。',
+          cancelText: '取消（改用手机号登录）',
+          confirmText: '我已知晓风险，仍安装微信',
+          danger: true,
+          onConfirm: () => executeProvision('wechat'),
+        });
+        return;
+      }
+      executeProvision(target);
+    },
+    [executeProvision, requestConfirm]
   );
 
   const handleRunPreflight = useCallback(() => {

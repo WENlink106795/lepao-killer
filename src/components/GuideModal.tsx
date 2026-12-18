@@ -254,6 +254,16 @@ export function GuideModal({
                 </div>
               </div>
             </div>
+
+            <div className="guide-step-card">
+              <span className="guide-step-num">Q4</span>
+              <div>
+                <div className="guide-step-title">为什么在模拟器里用微信登录会触发腾讯风控？怎么避开？</div>
+                <div className="guide-step-desc">
+                  腾讯微信本身对 Android 模拟器有极严的底层环境风控，直接登录易弹异常验证或临时限制。<b>最稳方案</b>：先在真机 App 的「账号与安全」里绑定手机号并设密码，回到模拟器直接用<b>手机号 + 验证码/密码</b>登录（完全不装不登微信，彻底零风控）；次选可用 QQ 授权。如确需微信授权，登录前先关代理且勿提前改定位，授权后立刻退出模拟器微信。
+                </div>
+              </div>
+            </div>
           </div>
         )}
 
@@ -497,7 +507,7 @@ export function ContextualPromptModal({
               </>
             ) : target === 'wechat' ? (
               <>
-                <b>操作须知</b>：程序正从微信官网（<b>weixin.qq.com</b>）实时解析并下载最新版 <b>64 位 (arm64) Android 安装包</b>，校验完整性后通过 ADB 自动装入当前 MuMu 模拟器。若微信此前黑屏/闪退，请确认已用「一键配 MuMu12」切换至 <b>DirectX 渲染模式</b>。
+                <b>操作须知 & 风控提醒</b>：程序正从微信官网（<b>weixin.qq.com</b>）实时解析并下载最新版 <b>64 位 (arm64) Android 安装包</b>并推送至模拟器。请确认已切换至 <b>DirectX 渲染模式</b>；登录微信前先关闭电脑代理且勿提前传送定位，授权后立刻退出模拟器微信（日常仍强烈推荐改用手机号直接登录乐跑）。
               </>
             ) : (
               <>
