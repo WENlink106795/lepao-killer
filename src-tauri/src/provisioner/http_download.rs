@@ -26,7 +26,7 @@ pub(crate) struct DownloadVerifySpec<'a> {
 
 /// Builds ordered `reqwest::Client` candidates (direct vs system proxy) based on `prefer_direct`.
 pub(crate) fn build_http_clients(prefer_direct: bool, timeout_secs: u64) -> Vec<reqwest::Client> {
-    let ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 LepaoProvisioner/1.3.0";
+    let ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 LepaoProvisioner/1.3.1";
     let direct = reqwest::Client::builder()
         .no_proxy()
         .connect_timeout(Duration::from_secs(12))
