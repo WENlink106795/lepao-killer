@@ -346,6 +346,10 @@ pub struct LocateGpsResponseDto {
     pub state: AppStateDto,
 }
 
+fn default_run_target_mode_dto() -> String {
+    "lepao_app".to_string()
+}
+
 /// Persisted UI preferences DTO.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -356,6 +360,8 @@ pub struct UiPrefsDto {
     pub show_roads: bool,
     pub follow_runner: bool,
     pub amap_key: String,
+    #[serde(default = "default_run_target_mode_dto")]
+    pub run_target_mode: String,
 }
 
 impl From<&UiPrefs> for UiPrefsDto {
@@ -373,6 +379,11 @@ impl From<&UiPrefs> for UiPrefsDto {
         } else {
             "dark".to_string()
         };
+        let run_target_mode = if u.is_wechat_miniapp() {
+            "wechat_miniapp".to_string()
+        } else {
+            "lepao_app".to_string()
+        };
         Self {
             accent: u.accent.clone(),
             color_mode,
@@ -380,6 +391,7 @@ impl From<&UiPrefs> for UiPrefsDto {
             show_roads: u.show_road_overlay,
             follow_runner: u.follow_runner,
             amap_key: u.amap_key.clone(),
+            run_target_mode,
         }
     }
 }

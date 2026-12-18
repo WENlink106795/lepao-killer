@@ -653,6 +653,15 @@ export default function App() {
               .catch((err: unknown) => showToast('warn', formatErr(err, '锁定防更新策略失败')))
               .finally(() => setBusyAction(null));
           }}
+          onSaveRunTargetMode={(runTargetMode) => {
+            actions.updateUiPrefs({ ...app.uiPrefs, runTargetMode });
+            showToast(
+              'info',
+              runTargetMode === 'wechat_miniapp'
+                ? '已切至「校方定制微信小程序」模式：自检核验微信宿主，OCR 切为通用验证弹窗守卫'
+                : '已切回「步道乐跑 4.3.1 独立版」模式'
+            );
+          }}
           onSaveAmapKey={(amapKey) => { actions.updateUiPrefs({ ...app.uiPrefs, amapKey }); showToast('success', amapKey ? '已保存高德 Web Key' : '已清空高德 Web Key'); }}
           onReadMumuGps={actions.handleReadMumuGps}
           onClearTileCache={() => void actions.runIpc(async () => { await api.clear_tile_cache(); setTileCacheEpoch((n) => n + 1); showToast('info', '已清空地图瓦片缓存'); }, '清空瓦片缓存失败')}

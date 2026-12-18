@@ -44,18 +44,21 @@ fn test_ui_prefs_atomic_save_and_load_roundtrip() {
         },
         campus_file: Some("custom.campus.json".to_string()),
         hidden_landmark_ids: vec!["demo_lm".to_string()],
+        run_target_mode: "wechat_miniapp".to_string(),
     };
     prefs.save_to(&path).expect("save UiPrefs");
     assert!(path.is_file());
 
     let loaded = UiPrefs::load_from(&path);
     assert_eq!(loaded, prefs);
+    assert!(loaded.is_wechat_miniapp());
 
     let defaults = UiPrefs::load_from(&dir.join("nonexistent.json"));
     assert_eq!(defaults.accent, "fog-blue");
     assert_eq!(defaults.mode, "dark");
     assert_eq!(defaults.tile_layer, "amap_dark");
     assert!(defaults.show_road_overlay);
+    assert!(!defaults.is_wechat_miniapp());
 
     let _ignored = fs::remove_dir_all(&dir);
 }

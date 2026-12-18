@@ -152,6 +152,7 @@ interface RightRailProps {
   onProvisionWechat: () => void;
   onProvisionQq: () => void;
   onApplyAntiUpdate: () => void;
+  onSaveRunTargetMode: (mode: 'lepao_app' | 'wechat_miniapp') => void;
   onSaveAmapKey: (key: string) => void;
   onReadMumuGps: () => void;
   onClearTileCache: () => void;
@@ -365,6 +366,7 @@ export function RightRail(props: RightRailProps) {
           campus={campus}
           startPos={app.startPos}
           amapKey={app.uiPrefs.amapKey}
+          runTargetMode={app.uiPrefs.runTargetMode === 'wechat_miniapp' ? 'wechat_miniapp' : 'lepao_app'}
           hideCursorOnTip={hideCursorOnTip}
           preflight={preflight}
           busyAction={busyAction}
@@ -376,6 +378,7 @@ export function RightRail(props: RightRailProps) {
           onProvisionWechat={props.onProvisionWechat}
           onProvisionQq={props.onProvisionQq}
           onApplyAntiUpdate={props.onApplyAntiUpdate}
+          onSaveRunTargetMode={props.onSaveRunTargetMode}
           onOpenGuide={props.onOpenGuide}
           onToggleHideCursorOnTip={props.onToggleHideCursorOnTip}
           onSaveAmapKey={props.onSaveAmapKey}

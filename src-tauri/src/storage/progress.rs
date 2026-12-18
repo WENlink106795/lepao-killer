@@ -15,6 +15,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_run_target_mode() -> String {
+    "lepao_app".to_string()
+}
+
 fn default_accent() -> String {
     "fog-blue".to_string()
 }
@@ -102,6 +106,10 @@ pub struct UiPrefs {
     pub campus_file: Option<String>,
     #[serde(default)]
     pub hidden_landmark_ids: Vec<String>,
+    /// Running target mode: `"lepao_app"` (standalone Budao Lepao 4.3.1) or `"wechat_miniapp"`
+    /// (school-customized WeChat Mini-Program hosted inside `com.tencent.mm`).
+    #[serde(default = "default_run_target_mode")]
+    pub run_target_mode: String,
 }
 
 impl Default for UiPrefs {
@@ -116,11 +124,16 @@ impl Default for UiPrefs {
             pace_config: PaceConfig::default(),
             campus_file: None,
             hidden_landmark_ids: Vec::new(),
+            run_target_mode: default_run_target_mode(),
         }
     }
 }
 
 impl UiPrefs {
+    /// Returns true when the user selected the school-custom WeChat Mini-Program mode.
+    pub fn is_wechat_miniapp(&self) -> bool {
+        self.run_target_mode.eq_ignore_ascii_case("wechat_miniapp")
+    }
     /// Resolve the path to `console_ui.json`.
     pub fn resolve_path() -> PathBuf {
         if let Ok(env_path) = std::env::var("LEPAO_UI_CONFIG_PATH") {

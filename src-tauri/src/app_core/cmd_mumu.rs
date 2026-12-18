@@ -12,7 +12,9 @@ use super::dto::{
 };
 use super::state::AppState;
 use crate::campus;
-use crate::cli::{run_preflight_check as cli_run_preflight_check, PreflightReport};
+use crate::cli::{
+    run_preflight_check_for_mode as cli_run_preflight_check_for_mode, PreflightReport,
+};
 use crate::mumu::{discover_mumu, MumuClient};
 use crate::provisioner::{
     apply_anti_auto_update, ensure_lepao_apk, ensure_social_app_apk, install_and_configure_mumu,
@@ -42,7 +44,10 @@ pub async fn reconnect_mumu(state: State<'_, AppState>) -> Result<TickStateDto, 
     Ok(dto)
 }
 
-fn build_preflight_items(report: &PreflightReport) -> Vec<PreflightCheckItemDto> {
+fn build_preflight_items(
+    report: &PreflightReport,
+    wechat_miniapp: bool,
+) -> Vec<PreflightCheckItemDto> {
     vec![
         PreflightCheckItemDto {
             id: "android".to_string(),
@@ -77,15 +82,27 @@ fn build_preflight_items(report: &PreflightReport) -> Vec<PreflightCheckItemDto>
         },
         PreflightCheckItemDto {
             id: "app".to_string(),
-            label: "步道乐跑 4.3.1 安装".to_string(),
+            label: if wechat_miniapp {
+                "校方微信小程序宿主 (微信)".to_string()
+            } else {
+                "步道乐跑 4.3.1 安装".to_string()
+            },
             status: if report.app_version.is_empty() {
                 "error".to_string()
+            } else if wechat_miniapp {
+                "warn".to_string()
             } else if report.app_version == "4.3.1" {
                 "pass".to_string()
             } else {
                 "warn".to_string()
             },
-            detail: if report.app_version.is_empty() {
+            detail: if wechat_miniapp {
+                if report.app_version.is_empty() {
+                    "未检测到微信 (com.tencent.mm)".to_string()
+                } else {
+                    format!("com.tencent.mm ({}) · 注意微信模拟器风控", report.app_version)
+                }
+            } else if report.app_version.is_empty() {
                 "未检测到 com.lptiyu.tanke".to_string()
             } else {
                 format!("com.lptiyu.tanke v{}", report.app_version)
@@ -157,20 +174,23 @@ fn build_preflight_items(report: &PreflightReport) -> Vec<PreflightCheckItemDto>
 /// Runs the 7-item environment preflight check against MuMu12.
 #[tauri::command]
 pub async fn run_preflight_check(state: State<'_, AppState>) -> Result<PreflightReportDto, String> {
-    let client_opt = {
+    let (client_opt, miniapp_mode) = {
         let core = state.lock().map_err(|_| "内部状态锁异常".to_string())?;
-        core.mumu_status.build_client()
+        (
+            core.mumu_status.build_client(),
+            core.ui_prefs.is_wechat_miniapp(),
+        )
     };
 
     let report = tokio::task::spawn_blocking(move || {
         let mut client = client_opt.unwrap_or_else(MumuClient::discover_default);
         let _ = client.connect_adb();
-        cli_run_preflight_check(&client)
+        cli_run_preflight_check_for_mode(&client, miniapp_mode)
     })
     .await
     .map_err(|e| format!("环境自检异常: {e}"))?;
 
-    let items = build_preflight_items(&report);
+    let items = build_preflight_items(&report, miniapp_mode);
     let dto = PreflightReportDto {
         ok: report.ok,
         vm_index: report.vm_index,

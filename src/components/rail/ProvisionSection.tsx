@@ -12,6 +12,7 @@ interface ProvisionSectionProps {
   campus: CampusProfile;
   startPos: LatLon;
   amapKey: string;
+  runTargetMode: 'lepao_app' | 'wechat_miniapp';
   hideCursorOnTip: boolean;
   preflight: PreflightReport | null;
   busyAction: string | null;
@@ -23,6 +24,7 @@ interface ProvisionSectionProps {
   onProvisionWechat: () => void;
   onProvisionQq: () => void;
   onApplyAntiUpdate: () => void;
+  onSaveRunTargetMode: (mode: 'lepao_app' | 'wechat_miniapp') => void;
   onOpenGuide: () => void;
   onToggleHideCursorOnTip: (next: boolean) => void;
   onSaveAmapKey: (key: string) => void;
@@ -65,9 +67,51 @@ export function ProvisionSection(props: ProvisionSectionProps) {
         <div className="rail-card-head">
           <span className="rail-card-title">
             <Wrench size={13} />
-            MuMu12 & 乐跑一键部署
+            MuMu12 & 运行目标部署
           </span>
         </div>
+
+        <div
+          style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 5, marginBottom: 4 }}
+          data-tip-title="选择校园跑载体形态"
+          data-tip="普通高校选「独立版 4.3.1」；若本校步道乐跑为校方定制版且只能通过微信小程序打开，请切到「校方微信小程序」，环境自检与 OCR 守卫会自动适配。"
+        >
+          <button
+            type="button"
+            className={`btn btn-xs ${props.runTargetMode === 'lepao_app' ? 'btn-primary' : 'btn-secondary'}`}
+            onClick={() => props.onSaveRunTargetMode('lepao_app')}
+          >
+            乐跑 4.3.1 独立版
+          </button>
+          <button
+            type="button"
+            className={`btn btn-xs ${props.runTargetMode === 'wechat_miniapp' ? 'btn-primary' : 'btn-secondary'}`}
+            onClick={() => props.onSaveRunTargetMode('wechat_miniapp')}
+          >
+            校方微信小程序
+          </button>
+        </div>
+
+        {props.runTargetMode === 'wechat_miniapp' && (
+          <div
+            style={{
+              fontSize: '0.66rem',
+              lineHeight: 1.45,
+              padding: '6px 8px',
+              marginBottom: 4,
+              borderRadius: 'var(--radius-sm)',
+              border: '1px solid rgba(245, 158, 11, 0.35)',
+              background: 'rgba(245, 158, 11, 0.08)',
+              color: 'var(--text-secondary)',
+            }}
+          >
+            <b>校方定制微信小程序模式</b>：GPS 与 33Hz 步频由系统层直接注入，对小程序原生生效；环境体检自动改为核验微信宿主，OCR 仅保留居中人脸/安全验证守卫防止误停。
+            <div style={{ color: 'var(--warning)', marginTop: 2 }}>
+              ⚠️ 微信对模拟器风控极严：请先用「一键配 MuMu12」切至 DirectX 模式，登录前关代理且勿提前传送定位，慎用主力微信大号。
+            </div>
+          </div>
+        )}
+
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
           <button type="button" className="btn btn-primary btn-sm" disabled={busyAction !== null} onClick={props.onRunPreflight} data-tip-title="MuMu12 环境 7 项安全体检" data-tip="一键核查 Android 12 版本、1080×1920 竖屏比例、乐跑 4.3.1 版本号、非 Root 状态、Mock Location 隐身与传感器状态。">
             环境7项自检

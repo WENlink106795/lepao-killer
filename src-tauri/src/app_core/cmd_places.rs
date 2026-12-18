@@ -669,6 +669,11 @@ pub fn save_ui_prefs(state: State<'_, AppState>, prefs: UiPrefsDto) -> Result<Ui
     core.ui_prefs.show_road_overlay = prefs.show_roads;
     core.ui_prefs.follow_runner = prefs.follow_runner;
     core.ui_prefs.amap_key = prefs.amap_key.clone();
+    core.ui_prefs.run_target_mode = if prefs.run_target_mode.eq_ignore_ascii_case("wechat_miniapp") {
+        "wechat_miniapp".to_string()
+    } else {
+        "lepao_app".to_string()
+    };
     core.ui_prefs.save()?;
     set_amap_key(&core.ui_prefs.amap_key);
     Ok(UiPrefsDto::from(&core.ui_prefs))

@@ -335,18 +335,23 @@ fn run_reconnect_cycle(state: &AppState, first_probe: bool) {
 }
 
 fn run_ocr_guard_cycle(state: &AppState) {
-    let client_opt = state.lock().ok().and_then(|core| {
-        let active_or_held = core.engine.is_running()
-            || matches!(core.engine.hold_reason(), Some("face" | "paused"));
-        if core.mumu_status.connected && !core.sim.is_enabled() && active_or_held {
-            core.engine
-                .client()
-                .cloned()
-                .or_else(|| core.mumu_status.build_client())
-        } else {
-            None
-        }
-    });
+    let (client_opt, miniapp_mode) = state
+        .lock()
+        .ok()
+        .map(|core| {
+            let active_or_held = core.engine.is_running()
+                || matches!(core.engine.hold_reason(), Some("face" | "paused"));
+            let c = if core.mumu_status.connected && !core.sim.is_enabled() && active_or_held {
+                core.engine
+                    .client()
+                    .cloned()
+                    .or_else(|| core.mumu_status.build_client())
+            } else {
+                None
+            };
+            (c, core.ui_prefs.is_wechat_miniapp())
+        })
+        .unwrap_or((None, false));
 
     let Some(client) = client_opt else {
         return;
@@ -354,7 +359,12 @@ fn run_ocr_guard_cycle(state: &AppState) {
     let Ok(png) = client.screencap_png() else {
         return;
     };
-    let Ok(screen) = ocr::analyze_screenshot_png(&png) else {
+    let screen_res = if miniapp_mode {
+        ocr::analyze_screenshot_png_for_miniapp(&png)
+    } else {
+        ocr::analyze_screenshot_png(&png)
+    };
+    let Ok(screen) = screen_res else {
         return;
     };
 

@@ -181,12 +181,23 @@ fn check_screen_portrait(
     (screen_size, portrait)
 }
 
-fn check_lepao_version(
+fn check_target_app_version(
     snap: &PreflightSnapshot,
+    wechat_miniapp: bool,
     errors: &mut Vec<String>,
     warnings: &mut Vec<String>,
 ) -> String {
     let (app_ver_opt, app_code) = parse_app_version_info(&snap.package_dump);
+    if wechat_miniapp {
+        let Some(ref wx_ver) = app_ver_opt else {
+            errors.push("未检测到微信 (com.tencent.mm)，请点击「装最新版微信 (64位)」或在模拟器内安装官方 64 位微信后打开校方小程序。".to_string());
+            return String::new();
+        };
+        warnings.push(
+            "当前为「校方定制微信小程序」模式：微信客户端对模拟器风控极严，请确保已切 DirectX 模式、关闭电脑代理且勿提前传送定位，慎用主力微信大号。".to_string(),
+        );
+        return format!("微信 {wx_ver}");
+    }
     let Some(ref app_ver) = app_ver_opt else {
         errors.push("未检测到步道乐跑 (com.lptiyu.tanke)，请在 MuMu Android 12 实例中安装官方 v4.3.1。".to_string());
         return String::new();
@@ -246,11 +257,20 @@ fn check_fingerprint_and_sensors(
 
 /// Evaluate a collected `PreflightSnapshot` into a 7-point `PreflightReport`.
 pub fn evaluate_preflight_snapshot(vm_index: u32, snap: &PreflightSnapshot) -> PreflightReport {
+    evaluate_preflight_snapshot_for_mode(vm_index, snap, false)
+}
+
+/// Evaluate a collected `PreflightSnapshot` for either standalone Lepao 4.3.1 or WeChat Mini-Program mode.
+pub fn evaluate_preflight_snapshot_for_mode(
+    vm_index: u32,
+    snap: &PreflightSnapshot,
+    wechat_miniapp: bool,
+) -> PreflightReport {
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
     check_android_version(snap, &mut warnings);
     let (screen_size, portrait) = check_screen_portrait(snap, &mut errors, &mut warnings);
-    let app_version = check_lepao_version(snap, &mut errors, &mut warnings);
+    let app_version = check_target_app_version(snap, wechat_miniapp, &mut errors, &mut warnings);
     let (root_detected, mock_location_active, has_accelerometer) =
         check_fingerprint_and_sensors(snap, &mut warnings);
 
@@ -270,8 +290,13 @@ pub fn evaluate_preflight_snapshot(vm_index: u32, snap: &PreflightSnapshot) -> P
     }
 }
 
-/// Run the live 7-point MuMu12 preflight inspection over ADB.
+/// Run the live 7-point MuMu12 preflight inspection over ADB (standalone Lepao 4.3.1 mode).
 pub fn run_preflight_check(client: &MumuClient) -> PreflightReport {
+    run_preflight_check_for_mode(client, false)
+}
+
+/// Run the live 7-point MuMu12 preflight inspection over ADB for the selected running target mode.
+pub fn run_preflight_check_for_mode(client: &MumuClient, wechat_miniapp: bool) -> PreflightReport {
     let release = match client.adb_shell(&["getprop", "ro.build.version.release"]) {
         Ok(r) => r.trim().to_string(),
         Err(e) => {
@@ -297,6 +322,11 @@ pub fn run_preflight_check(client: &MumuClient) -> PreflightReport {
 
     let safe = |args: &[&str]| -> String { client.adb_shell(args).unwrap_or_default().trim().to_string() };
     let sdk = safe(&["getprop", "ro.build.version.sdk"]).parse::<u32>().ok();
+    let pkg = if wechat_miniapp {
+        "com.tencent.mm"
+    } else {
+        "com.lptiyu.tanke"
+    };
     let snap = PreflightSnapshot {
         release,
         sdk,
@@ -313,10 +343,10 @@ pub fn run_preflight_check(client: &MumuClient) -> PreflightReport {
         mock_location_setting: safe(&["settings", "get", "secure", "mock_location"]),
         mock_appops: safe(&["cmd", "appops", "query-op", "--user", "0", "MOCK_LOCATION", "allow"]),
         sensorservice: safe(&["dumpsys", "sensorservice"]),
-        package_dump: safe(&["dumpsys", "package", "com.lptiyu.tanke"]),
+        package_dump: safe(&["dumpsys", "package", pkg]),
         location_enabled: client.location_enabled().ok(),
     };
-    evaluate_preflight_snapshot(client.vm_index, &snap)
+    evaluate_preflight_snapshot_for_mode(client.vm_index, &snap, wechat_miniapp)
 }
 
 fn run_sim_cli() -> i32 {

@@ -20,7 +20,9 @@ use serde::{Deserialize, Serialize};
 pub use detectors::{
     count_green_checkmarks, has_dimmed_dialog, has_pause_red_button, relative_box,
 };
-pub use winrt::{analyze_screenshot_png, recognize_image_winrt};
+pub use winrt::{
+    analyze_screenshot_png, analyze_screenshot_png_for_miniapp, recognize_image_winrt,
+};
 
 /// Normalized crop box `(x1, y1, x2, y2)` for the top run-metrics card.
 pub const CROP_STATS: (f32, f32, f32, f32) = (0.04, 0.055, 0.96, 0.30);
@@ -44,6 +46,10 @@ const FACE_KEYWORDS: &[&str] = &[
     "请眨眼",
     "请张嘴",
     "请摇头",
+    "身份验证",
+    "安全验证",
+    "请完成验证",
+    "滑动验证",
 ];
 
 /// Structured state extracted from a Lepao running screenshot.

@@ -219,3 +219,30 @@ pub fn analyze_screenshot_png(png_bytes: &[u8]) -> Result<RunScreenState, String
     finalize_screen_state(&mut state, ctrl_lines.is_empty(), green_checks);
     Ok(state)
 }
+
+/// Generic OCR guard for school-customized WeChat Mini-Programs (`com.tencent.mm`).
+///
+/// Skips Lepao-4.3.1-specific red pause button and checkpoint icon pixel heuristics (which differ
+/// across custom mini-program UIs) and scopes WinRT OCR strictly to `CROP_DIALOG` to catch face
+/// or security verification prompts without false-pausing.
+pub fn analyze_screenshot_png_for_miniapp(png_bytes: &[u8]) -> Result<RunScreenState, String> {
+    let img = image::load_from_memory(png_bytes)
+        .map_err(|e| format!("解码 PNG 截图失败: {e}"))?
+        .to_rgba8();
+
+    let mut dialog_lines = Vec::new();
+    let ocr_ok = try_ocr_crop(&img, CROP_DIALOG, &mut dialog_lines);
+    let mut state = RunScreenState {
+        source: if ocr_ok {
+            "winrt-ocr-miniapp".to_string()
+        } else {
+            "miniapp-noop".to_string()
+        },
+        raw_lines: dialog_lines.clone(),
+        ..Default::default()
+    };
+    if ocr_ok && is_face_verify_text(&dialog_lines.join(" ")) {
+        state.face_verify = true;
+    }
+    Ok(state)
+}

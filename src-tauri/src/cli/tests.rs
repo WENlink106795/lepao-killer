@@ -58,6 +58,22 @@ fn preflight_detects_landscape_root_mock_and_android15() {
 }
 
 #[test]
+fn preflight_wechat_miniapp_mode_accepts_wechat_host_and_warns_risk() {
+    let mut snap = healthy_snapshot();
+    snap.package_dump = "versionName=8.0.81 versionCode=3240".to_string();
+    let report = evaluate_preflight_snapshot_for_mode(0, &snap, true);
+    assert!(report.ok);
+    assert!(report.errors.is_empty());
+    assert_eq!(report.app_version, "微信 8.0.81");
+    assert!(report.warnings.iter().any(|w| w.contains("校方定制微信小程序")));
+
+    snap.package_dump.clear();
+    let missing = evaluate_preflight_snapshot_for_mode(0, &snap, true);
+    assert!(!missing.ok);
+    assert!(missing.errors.iter().any(|e| e.contains("com.tencent.mm")));
+}
+
+#[test]
 fn offline_sim_suite_passes_all_11_scenarios() {
     let results = run_offline_sim_suite();
     assert_eq!(results.len(), 11);

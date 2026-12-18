@@ -264,6 +264,16 @@ export function GuideModal({
                 </div>
               </div>
             </div>
+
+            <div className="guide-step-card">
+              <span className="guide-step-num">Q5</span>
+              <div>
+                <div className="guide-step-title">本校是校方定制版、只能通过微信小程序打开怎么用？</div>
+                <div className="guide-step-desc">
+                  切到 <b>设备与配置 (Ctrl+3)</b>，将运行目标切换为 <b>「校方微信小程序」</b>（通用版 <code>schoolrun-killer</code> 直接选择内置预设「校方定制微信小程序」）。底层 GPS 巡航与 33Hz 步频注入原生支持小程序，体检会自动改为核验微信宿主，OCR 守卫切为通用验证弹窗检测防误停。请务必开启 <b>DirectX 渲染模式</b> 并留意微信模拟器风控（慎用主力大号）。
+                </div>
+              </div>
+            </div>
           </div>
         )}
 

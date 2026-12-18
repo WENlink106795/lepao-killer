@@ -194,6 +194,7 @@ export interface UiPrefs {
   showRoads: boolean;
   followRunner: boolean;
   amapKey: string;
+  runTargetMode?: 'lepao_app' | 'wechat_miniapp';
 }
 
 export interface MumuStatus {
