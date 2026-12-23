@@ -125,7 +125,7 @@ export function ProvisionSection(props: ProvisionSectionProps) {
           <button type="button" className="btn btn-secondary btn-sm" disabled={busyAction !== null} onClick={props.onApplyAntiUpdate} data-tip-title="锁定应用防自动更新策略" data-tip="通过 ADB 禁用客户端自升级安装权限 (REQUEST_INSTALL_PACKAGES=deny) 与模拟器商店自动更新，防止被静默升级到高风控版本。">
             {busyAction === 'anti' ? '正在锁定…' : '锁定防更新'}
           </button>
-          <button type="button" className="btn btn-secondary btn-sm" disabled={busyAction !== null} onClick={props.onProvisionWechat} data-tip-title="从微信官网一键下载并安装最新版 64 位微信（注意风控）" data-tip="⚠️ 微信对模拟器风控极严，强烈建议先在真机绑定手机号后在模拟器直接用手机号登录（无需装微信）。确需安装时点击此处从 weixin.qq.com 获取最新版 64 位 APK（请配合 DirectX 模式）。">
+          <button type="button" className="btn btn-secondary btn-sm" disabled={busyAction !== null} onClick={props.onProvisionWechat} data-tip-title="从微信官网一键下载并安装最新版 64 位微信（注意风控）" data-tip="⚠️ 微信对模拟器风控极严，若账号已绑 QQ 建议优先用 QQ 授权登录。确需微信授权时点击此处从 weixin.qq.com 获取最新版 64 位 APK（请配合 DirectX 模式，授权后立刻退出微信）。">
             {busyAction === 'wechat' ? '装微信中…' : '装最新版微信 (64位)'}
           </button>
           <button type="button" className="btn btn-secondary btn-sm" disabled={busyAction !== null} onClick={props.onProvisionQq} data-tip-title="从 QQ 官网一键下载并安装最新版 64 位 QQ" data-tip="自动访问 QQ 官网 (im.qq.com) 解析最新 64 位 (arm64) Android APK 直链并校验下载，通过 ADB 自动安装到当前 MuMu 模拟器。">
